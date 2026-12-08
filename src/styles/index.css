@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import "./tokens.css";
 
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *, [data-theme="blue"], [data-theme="blue"] *, .dark, .dark *));
+
 @theme {
   /* Dynamic Theme Colors mapped to CSS variables */
   --color-bg: var(--bg);
@@ -13,6 +15,7 @@
   --color-brand-strong: var(--brand-strong);
   --color-amber: var(--amber);
   --color-amber-soft: var(--amber-soft);
+  --color-amber-text: var(--amber-text);
   --color-on-brand: var(--on-brand);
   --color-on-amber: var(--on-amber);
 

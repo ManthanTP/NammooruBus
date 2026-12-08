@@ -21,9 +21,9 @@ export default function LocationBanner() {
   if (status === 'denied' || status === 'unavailable') {
     return (
       <>
-        <div className="flex items-center justify-between px-3.5 py-2.5 bg-warning/10 border border-warning/30 rounded-card text-xs text-text">
+        <div className="flex items-center justify-between px-3.5 py-2.5 bg-amber-soft/70 border border-warning/30 rounded-card text-xs text-text">
           <div className="flex items-center gap-2">
-            <MapPinOff className="w-4 h-4 text-warning shrink-0" />
+            <MapPinOff className="w-4 h-4 text-amber-text shrink-0" />
             <span className="font-medium text-[12px]">Turn on location to see where you are</span>
           </div>
           <button

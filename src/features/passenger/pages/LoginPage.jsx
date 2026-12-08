@@ -1,43 +1,15 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { AlertCircle, ArrowRight, Eye, EyeOff } from 'lucide-react'
+import { AlertCircle, Eye, EyeOff } from 'lucide-react'
 import { useAuthStore } from '@/store/authStore'
+import { classifyAuthError } from '@/lib/authErrors'
 import LanguageToggle from '@/components/ui/LanguageToggle'
 import RoadRibbon from '@/components/ui/RoadRibbon'
 import AuthSwitch from '@/components/ui/AuthSwitch'
 import { ToastContainer, toast } from '@/components/ui/Toast'
 import { setStatusBarTheme, hapticError } from '@/lib/platform'
 import { appStorage } from '@/lib/storage'
-
-function formatAuthError(error) {
-  if (!error) return null
-  const msg = typeof error === 'string' ? error : (error.message || '')
-  const lower = msg.toLowerCase()
-
-  if (lower.includes('invalid login credentials') || lower.includes('invalid credentials') || lower.includes('wrong password') || lower.includes('invalid_grant')) {
-    return 'Incorrect email or password. Please try again.'
-  }
-  if (lower.includes('user not found') || lower.includes('no user')) {
-    return 'No account found with this email. Please sign up.'
-  }
-  if (lower.includes('email not confirmed')) {
-    return 'Please confirm your email address before signing in.'
-  }
-  if (lower.includes('already registered') || lower.includes('already in use') || lower.includes('already exists')) {
-    return 'An account with this email already exists. Please sign in.'
-  }
-  if (lower.includes('password') && (lower.includes('least') || lower.includes('short') || lower.includes('weak'))) {
-    return 'Password must be at least 8 characters long.'
-  }
-  if (lower.includes('rate limit') || lower.includes('too many requests')) {
-    return 'Too many attempts. Please wait a few minutes before trying again.'
-  }
-  if (lower.includes('network') || lower.includes('fetch') || lower.includes('failed to fetch')) {
-    return 'Network connection issue. Please check your internet connection.'
-  }
-  return msg || 'Invalid email or password'
-}
 
 export default function LoginPage() {
   const { t } = useTranslation()
@@ -48,35 +20,61 @@ export default function LoginPage() {
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [formError, setFormError] = useState(null)
+  const [errorField, setErrorField] = useState(null)
   const [submitting, setSubmitting] = useState(false)
+
+  const emailRef = useRef(null)
+  const passwordRef = useRef(null)
 
   useEffect(() => {
     setStatusBarTheme('brand')
   }, [])
 
+  const focusField = (field) => {
+    setTimeout(() => {
+      if (field === 'email') emailRef.current?.focus()
+      else if (field === 'password') passwordRef.current?.focus()
+    }, 0)
+  }
+
   const handleSubmit = async (e) => {
     e.preventDefault()
     if (submitting) return
     setFormError(null)
+    setErrorField(null)
 
-    if (!email || !password) {
-      const err = 'Please enter both email and password.'
+    if (!email.trim()) {
+      const err = t('auth.errors.email_required', 'Please enter your email address.')
       setFormError(err)
-      toast.error(err)
+      setErrorField('email')
       hapticError()
+      focusField('email')
+      return
+    }
+
+    if (!password) {
+      const err = t('auth.errors.password_required', 'Please enter your password.')
+      setFormError(err)
+      setErrorField('password')
+      hapticError()
+      focusField('password')
       return
     }
 
     setSubmitting(true)
     try {
-      const { profile, error } = await signIn(email, password)
+      const { profile, error } = await signIn(email.trim(), password)
 
       if (error) {
-        const errorMsg = formatAuthError(error)
+        const mapped = classifyAuthError(error, 'signin')
+        const errorMsg = t(mapped.messageKey, mapped.defaultMessage)
         setFormError(errorMsg)
+        setErrorField(mapped.field)
+        setPassword('')
         toast.error(errorMsg)
         hapticError()
         setSubmitting(false)
+        focusField(mapped.field)
         return
       }
 
@@ -91,11 +89,15 @@ export default function LoginPage() {
         navigate('/explore')
       }
     } catch (err) {
-      const errorMsg = formatAuthError(err)
+      const mapped = classifyAuthError(err, 'signin')
+      const errorMsg = t(mapped.messageKey, mapped.defaultMessage)
       setFormError(errorMsg)
+      setErrorField(mapped.field)
+      setPassword('')
       toast.error(errorMsg)
       hapticError()
       setSubmitting(false)
+      focusField(mapped.field)
     }
   }
 
@@ -154,31 +156,43 @@ export default function LoginPage() {
           </div>
 
           {formError && (
-            <div className="p-3.5 bg-danger/10 border border-danger/30 rounded-[16px] text-xs text-danger font-semibold flex items-center gap-2">
+            <div
+              role="alert"
+              className="p-3.5 bg-danger/10 border border-danger/30 rounded-[16px] text-xs text-danger font-semibold flex items-center gap-2"
+            >
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{formError}</span>
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
             <div>
-              <label className="block text-xs font-bold text-ink-950 mb-1.5 font-heading">
+              <label htmlFor="login-email" className="block text-xs font-bold text-ink-950 mb-1.5 font-heading">
                 {t('auth.email_label')}
               </label>
               <input
+                ref={emailRef}
+                id="login-email"
                 type="email"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value)
+                  if (formError) setFormError(null)
+                  if (errorField === 'email') setErrorField(null)
+                }}
                 placeholder={t('auth.email_placeholder')}
                 required
                 disabled={submitting}
-                className="w-full h-14 px-4 bg-sky-50 dark:bg-surface-2 border border-line rounded-[12px] text-sm text-ink-950 placeholder:text-muted focus:outline-none focus:border-cobalt-500 transition disabled:opacity-50"
+                aria-invalid={errorField === 'email'}
+                className={`w-full h-14 px-4 bg-sky-50 dark:bg-surface-2 border rounded-[12px] text-sm text-ink-950 placeholder:text-muted focus:outline-none transition disabled:opacity-50 ${
+                  errorField === 'email' ? 'border-danger focus:border-danger' : 'border-line focus:border-cobalt-500'
+                }`}
               />
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="block text-xs font-bold text-ink-950 font-heading">
+                <label htmlFor="login-password" className="block text-xs font-bold text-ink-950 font-heading">
                   {t('auth.password_label')}
                 </label>
                 <Link
@@ -190,19 +204,28 @@ export default function LoginPage() {
               </div>
               <div className="relative">
                 <input
+                  ref={passwordRef}
+                  id="login-password"
                   type={showPassword ? 'text' : 'password'}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value)
+                    if (formError) setFormError(null)
+                    if (errorField === 'password') setErrorField(null)
+                  }}
                   placeholder="••••••••"
                   required
                   disabled={submitting}
-                  className="w-full h-14 px-4 pr-11 bg-sky-50 dark:bg-surface-2 border border-line rounded-[12px] text-sm text-ink-950 placeholder:text-muted focus:outline-none focus:border-cobalt-500 transition disabled:opacity-50"
+                  aria-invalid={errorField === 'password'}
+                  className={`w-full h-14 px-4 pr-11 bg-sky-50 dark:bg-surface-2 border rounded-[12px] text-sm text-ink-950 placeholder:text-muted focus:outline-none transition disabled:opacity-50 ${
+                    errorField === 'password' ? 'border-danger focus:border-danger' : 'border-line focus:border-cobalt-500'
+                  }`}
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
                   className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink-950 p-1"
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-label={showPassword ? t('auth.hide_password', 'Hide password') : t('auth.show_password', 'Show password')}
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -225,6 +248,12 @@ export default function LoginPage() {
 
           {/* Unified Bottom Block */}
           <AuthSwitch mode="login" />
+
+          <div className="text-center pt-1">
+            <Link to="/driver/signin" className="text-xs font-bold text-muted hover:text-brand hover:underline">
+              {t('auth.are_you_driver_signin', 'Are you a driver? Driver sign in')}
+            </Link>
+          </div>
         </div>
       </main>
     </div>

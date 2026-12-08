@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { supabase } from '@/lib/supabase'
 import i18n from '@/i18n'
+import { normalizeBusReg } from '@/lib/busNumber'
 
 const isTestEnv = typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test'
 
@@ -14,7 +15,10 @@ export const useAuthStore = create((set, get) => ({
 
   init: async () => {
     try {
-      if (typeof window !== 'undefined' && window.__mockAuth) {
+      const isTestEnv =
+        import.meta.env.MODE === 'test' ||
+        (typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname))
+      if (isTestEnv && typeof window !== 'undefined' && window.__mockAuth) {
         set({
           session: { user: window.__mockAuth.user },
           user: window.__mockAuth.user,
@@ -88,7 +92,7 @@ export const useAuthStore = create((set, get) => ({
   },
 
   signIn: async (email, password) => {
-    set({ loading: true, error: null })
+    set({ error: null })
     try {
       const { data, error } = await supabase.auth.signInWithPassword({ email, password })
       if (error) throw error
@@ -100,6 +104,12 @@ export const useAuthStore = create((set, get) => ({
           .select('*')
           .eq('id', data.user.id)
           .maybeSingle()
+
+        if (profile?.blocked) {
+          await supabase.auth.signOut()
+          throw new Error('This account has been suspended. Please contact transport support.')
+        }
+
         userProfile = profile || { id: data.user.id, role: 'passenger', lang: 'en' }
         if (userProfile.lang) {
           i18n.changeLanguage(userProfile.lang)
@@ -111,18 +121,18 @@ export const useAuthStore = create((set, get) => ({
         session: data.session,
         user: data.user,
         profile: userProfile,
-        loading: false,
       })
 
       return { data, profile: userProfile, error: null }
     } catch (err) {
-      set({ loading: false, error: err.message })
+      set({ error: err.message })
       return { data: null, profile: null, error: err }
     }
   },
 
-  signUp: async (email, password, fullName, preferredLang = 'en') => {
-    set({ loading: true, error: null })
+  signUp: async (email, password, fullName, preferredLang = 'en', opts = {}) => {
+    set({ error: null })
+    const { signupIntent = 'passenger', phone = null, skipStoreUpdate = false } = opts || {}
     try {
       const { data, error } = await supabase.auth.signUp({
         email,
@@ -130,16 +140,20 @@ export const useAuthStore = create((set, get) => ({
         options: {
           data: {
             full_name: fullName,
+            signup_intent: signupIntent,
+            ...(phone ? { phone } : {}),
           },
         },
       })
       if (error) throw error
 
-      if (data?.user) {
-        // Update preferred language in profile
+      if (data?.user && !skipStoreUpdate) {
         await supabase
           .from('profiles')
-          .update({ lang: preferredLang })
+          .update({
+            lang: preferredLang,
+            ...(phone ? { phone } : {}),
+          })
           .eq('id', data.user.id)
 
         const { data: profile } = await supabase
@@ -152,15 +166,12 @@ export const useAuthStore = create((set, get) => ({
           session: data.session,
           user: data.user,
           profile: profile || { id: data.user.id, role: 'passenger', lang: preferredLang },
-          loading: false,
         })
-      } else {
-        set({ loading: false })
       }
 
       return { data, error: null }
     } catch (err) {
-      set({ loading: false, error: err.message })
+      set({ error: err.message })
       return { data: null, error: err }
     }
   },
@@ -189,28 +200,88 @@ export const useAuthStore = create((set, get) => ({
     return profile
   },
 
-  claimDriverRole: async (driverKey, busRegNo = null, routeId = null) => {
+  checkBusAvailability: async (busRegNo, excludeDriverId = null) => {
+    const clean = normalizeBusReg(busRegNo)
+    if (clean.length < 4) return { status: 'invalid', normalized: clean, bus: null, masked_driver: null }
     try {
-      const { data, error } = await supabase.rpc('claim_driver_role', {
-        p_key: driverKey,
-        p_reg_no: busRegNo ? busRegNo.trim().toUpperCase() : null,
-        p_route_id: routeId || null,
+      const { data, error } = await supabase.rpc('check_bus_availability', {
+        p_reg_no: clean,
+        p_exclude_driver_id: excludeDriverId || null,
       })
       if (error) throw error
-      if (data === 'ok') {
-        await get().refreshProfile()
-      }
-      return { status: data || 'invalid', error: null }
+      return data || { status: 'free', normalized: clean, bus: null, masked_driver: null }
     } catch (err) {
-      console.error('claimDriverRole error:', err)
-      return { status: 'error', error: err.message }
+      return { status: 'error', normalized: clean, error: err.message }
+    }
+  },
+
+  verifyDriverSignupPrereqs: async ({ email, driverKey, busRegNo, routeId = null, fullName = null, phone = null }) => {
+    try {
+      const { data, error } = await supabase.rpc('verify_driver_signup_prereqs', {
+        p_email: String(email || '').trim(),
+        p_driver_key: String(driverKey || '').trim(),
+        p_bus_reg_no: normalizeBusReg(busRegNo),
+        p_route_id: routeId || null,
+        p_full_name: fullName ? fullName.trim() : null,
+        p_phone: phone ? phone.trim() : null,
+      })
+      if (error) throw error
+      return data || { ok: false, code: 'error', error: 'Verification failed.' }
+    } catch (err) {
+      return { ok: false, code: 'error', error: err.message }
+    }
+  },
+
+  completeDriverSignup: async ({ token, phone = null, fullName = null, userId = null, session = null, user = null, preferredLang = 'en' }) => {
+    try {
+      const { data, error } = await supabase.rpc('complete_driver_signup', {
+        p_token: token,
+        p_phone: phone ? phone.trim() : null,
+        p_full_name: fullName ? fullName.trim() : null,
+        p_user_id: userId || null,
+      })
+      if (error) throw error
+
+      if (session && user) {
+        await supabase
+          .from('profiles')
+          .update({ lang: preferredLang })
+          .eq('id', user.id)
+        const { data: profile } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', user.id)
+          .maybeSingle()
+        set({
+          session,
+          user,
+          profile: profile || { id: user.id, role: 'driver', lang: preferredLang, full_name: fullName },
+        })
+      }
+
+      return { ok: true, data, error: null }
+    } catch (err) {
+      return { ok: false, data: null, error: err }
+    }
+  },
+
+  rollbackDriverSignup: async (token, userId = null) => {
+    try {
+      await supabase.rpc('rollback_unverified_driver_signup', {
+        p_token: token,
+        p_user_id: userId || null,
+      })
+      await supabase.auth.signOut().catch(() => {})
+      set({ session: null, user: null, profile: null })
+    } catch {
+      // Best-effort rollback
     }
   },
 
   setMyBus: async (busRegNo, routeId = null) => {
     try {
       const { data, error } = await supabase.rpc('set_my_bus', {
-        p_reg_no: busRegNo ? busRegNo.trim().toUpperCase() : '',
+        p_reg_no: normalizeBusReg(busRegNo),
         p_route_id: routeId || null,
       })
       if (error) throw error

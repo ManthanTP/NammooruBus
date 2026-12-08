@@ -1,8 +1,19 @@
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useMemo, useEffect, useRef } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Radio, Users, ChevronRight, RefreshCw, LogIn, X, Navigation } from 'lucide-react'
+import {
+  Users,
+  ChevronRight,
+  RefreshCw,
+  LogIn,
+  X,
+  Navigation,
+  Footprints,
+  MapPinOff,
+  AlertTriangle,
+  ShieldAlert,
+} from 'lucide-react'
 import { useLiveStore } from '@/store/liveStore'
 import { useDataStore } from '@/store/dataStore'
 import { useMapStore } from '@/store/mapStore'
@@ -11,7 +22,7 @@ import { useLocationStore } from '@/store/locationStore'
 import { useToastStore } from '@/components/ui/Toast'
 import { calculateBusEta } from '@/lib/eta'
 import { localName } from '@/lib/formatters'
-import { haversine } from '@/lib/geo'
+import { computeWalkTime, haversine } from '@/lib/geo'
 import RouteBadge from '@/components/ui/RouteBadge'
 import CrowdMeter from '@/components/ui/CrowdMeter'
 import Countdown from '@/components/ui/Countdown'
@@ -20,25 +31,57 @@ import LiveDot from '@/components/ui/LiveDot'
 import MapCard from '@/components/map/MapCard'
 import UserBusComparison from '@/features/passenger/components/UserBusComparison'
 import LocationBanner from '@/components/ui/LocationBanner'
+import LocationPermissionModal from '@/components/ui/LocationPermissionModal'
 
 export default function LivePage() {
   const { t, i18n } = useTranslation()
   const [searchParams] = useSearchParams()
   const initialRouteFilter = searchParams.get('route')
+  const fromParam = searchParams.get('from')
+  const tripParam = searchParams.get('trip')
 
   const { user } = useAuthStore()
-  const { routes, routeStops, stops, schedules } = useDataStore()
-  const { trips, selectedTripId, setSelectedTripId, isReconnecting, reportCrowd } = useLiveStore()
-  const { setBounds, fitBounds, setCenter, setView } = useMapStore()
-  const { position: userPos } = useLocationStore()
+  const { routeStops, stops, schedules } = useDataStore()
+  const {
+    trips,
+    speedsByTrip,
+    positionsByTrip,
+    selectedTripId,
+    setSelectedTripId,
+    isReconnecting,
+    reportCrowd,
+  } = useLiveStore()
+  const { setView, setCenter, clearMap } = useMapStore()
+  const { position: userPos, status: locationStatus, start: startLocation } = useLocationStore()
   const { addToast } = useToastStore()
 
   const [selectedRouteCode, setSelectedRouteCode] = useState(initialRouteFilter || 'all')
   const [showCrowdModal, setShowCrowdModal] = useState(false)
   const [crowdReporting, setCrowdReporting] = useState(false)
   const [crowdError, setCrowdError] = useState(null)
+  const [showLocationModal, setShowLocationModal] = useState(false)
+  const autoSelectedOnceRef = useRef(false)
 
-  const tripParam = searchParams.get('trip')
+  // Determine passenger's chosen boarding stop (from ?from= or stored journey)
+  const chosenBoardingStopId = useMemo(() => {
+    if (fromParam) return fromParam
+    try {
+      const stored = sessionStorage.getItem('nb_current_journey')
+      if (stored) {
+        const parsed = JSON.parse(stored)
+        return parsed?.legs?.[0]?.fromStop?.id || null
+      }
+    } catch (_) { }
+    return null
+  }, [fromParam])
+
+  // Clear stale map polylines from previous pages on mount
+  useEffect(() => {
+    clearMap()
+    return () => clearMap()
+  }, [clearMap])
+
+  // Apply ?trip= parameter if present
   useEffect(() => {
     if (tripParam && trips.length > 0) {
       const match = trips.find((t) => t.id === tripParam)
@@ -47,6 +90,7 @@ export default function LivePage() {
         if (match.route?.code) {
           setSelectedRouteCode(match.route.code)
         }
+        autoSelectedOnceRef.current = true
       }
     }
   }, [tripParam, trips, setSelectedTripId])
@@ -56,44 +100,44 @@ export default function LivePage() {
     return trips.filter((t) => t.route?.code === selectedRouteCode)
   }, [trips, selectedRouteCode])
 
-  const selectedTrip = useMemo(() => {
-    if (!selectedTripId && filteredTrips.length > 0) return filteredTrips[0]
-    return trips.find((t) => t.id === selectedTripId) || filteredTrips[0] || null
-  }, [trips, selectedTripId, filteredTrips])
-
+  // Auto-select first matching bus ONLY once on initial entry if none selected
   useEffect(() => {
-    const busLat = Number(selectedTrip?.position?.lat)
-    const busLng = Number(selectedTrip?.position?.lng)
-    const hasBusPos = !Number.isNaN(busLat) && !Number.isNaN(busLng) && Number.isFinite(busLat) && Number.isFinite(busLng)
+    if (!autoSelectedOnceRef.current && !selectedTripId && filteredTrips.length > 0) {
+      autoSelectedOnceRef.current = true
+      setSelectedTripId(filteredTrips[0].id)
+    }
+  }, [filteredTrips, selectedTripId, setSelectedTripId])
 
-    if (hasBusPos) {
-      const uLat = Number(userPos?.lat)
-      const uLng = Number(userPos?.lng)
-      const hasUserPos = !Number.isNaN(uLat) && !Number.isNaN(uLng) && Number.isFinite(uLat) && Number.isFinite(uLng)
+  const selectedTrip = useMemo(() => {
+    if (!selectedTripId) return null
+    return trips.find((t) => t.id === selectedTripId) || null
+  }, [trips, selectedTripId])
 
-      if (hasUserPos) {
-        const fit = fitBounds || setBounds
-        if (typeof fit === 'function') {
-          fit([
-            [uLat, uLng],
-            [busLat, busLng],
-          ])
-        }
-      } else {
-        const centerFn = setView || setCenter
-        if (typeof centerFn === 'function') {
-          centerFn([busLat, busLng], 15)
-        }
+  // If no bus is selected, center map near user or default city center
+  useEffect(() => {
+    if (!selectedTrip && userPos?.lat != null && userPos?.lng != null) {
+      const fn = setView || setCenter
+      if (typeof fn === 'function') {
+        fn([Number(userPos.lat), Number(userPos.lng)], 14)
       }
     }
-  }, [selectedTrip, userPos, setBounds, fitBounds, setCenter, setView])
+  }, [selectedTrip, userPos, setView, setCenter])
+
+  const hasValidUserPos =
+    userPos?.lat != null &&
+    userPos?.lng != null &&
+    Number.isFinite(Number(userPos.lat)) &&
+    Number.isFinite(Number(userPos.lng))
+
+  const isLocationDenied =
+    locationStatus === 'denied' || locationStatus === 'unavailable' || !hasValidUserPos
 
   const tripDetails = useMemo(() => {
     if (!selectedTrip || !selectedTrip.position) return null
 
     const rStops = routeStops
       .filter((rs) => rs.route_id === selectedTrip.route_id)
-      .sort((a, b) => a.stop_sequence - b.stop_sequence)
+      .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
       .map((rs) => ({
         ...rs,
         stop: stops.find((s) => s.id === rs.stop_id) || { id: rs.stop_id, name_en: 'Stop' },
@@ -101,27 +145,25 @@ export default function LivePage() {
 
     if (rStops.length === 0) return null
 
-    let targetStop = rStops[rStops.length - 1]?.stop
-    if (userPos) {
-      let minDist = Infinity
-      for (const rs of rStops) {
-        if (rs.stop?.lat && rs.stop?.lng) {
-          const d = haversine(userPos.lat, userPos.lng, rs.stop.lat, rs.stop.lng)
-          if (d < minDist) {
-            minDist = d
-            targetStop = rs.stop
-          }
-        }
-      }
-    }
-
+    // Next stop ETA (targetStopId omitted -> returns ETA to nextStop)
     const etaResult = calculateBusEta({
       busPosition: selectedTrip.position,
       routeStops: rStops,
       direction: selectedTrip.direction || 0,
-      targetStopId: targetStop?.id,
-      speedHistory: selectedTrip.position.speed_kmh ? [selectedTrip.position.speed_kmh] : [],
+      positionHistory: positionsByTrip[selectedTrip.id] || [],
+      speedHistory: speedsByTrip[selectedTrip.id] || [],
+      routeGeometry: selectedTrip.route?.geometry,
+      status: selectedTrip.status,
     })
+
+    const nextStopObj = etaResult.nextStop?.stop || null
+    const walkToNextStop =
+      hasValidUserPos && nextStopObj?.lat != null && nextStopObj?.lng != null
+        ? computeWalkTime(
+            { lat: Number(userPos.lat), lng: Number(userPos.lng) },
+            { lat: Number(nextStopObj.lat), lng: Number(nextStopObj.lng) }
+          )
+        : null
 
     const now = Date.now()
     const updatedAt = selectedTrip.position?.updated_at
@@ -131,37 +173,40 @@ export default function LivePage() {
 
     return {
       nextStop: etaResult.nextStop,
-      etaMinutes: etaResult.etaMinutes,
-      progressPercent: Math.round(etaResult.progressPercent || 0),
-      remainingKm: (etaResult.remainingDistanceMeters / 1000).toFixed(1),
-      speedKmh: Math.round(selectedTrip.position.speed_kmh || 0),
+      etaMinutes: Number.isFinite(etaResult.etaMinutes) ? etaResult.etaMinutes : 1,
+      progressPercent: Number.isFinite(etaResult.progressPercent) ? Math.round(etaResult.progressPercent) : 0,
+      isRealSpeed: etaResult.isRealSpeed,
+      displaySpeedKmh: etaResult.displaySpeedKmh,
+      isStationary: etaResult.isStationary,
+      walkToNextStop,
       isStale: ageSeconds > 60,
       ageMinutes: Math.floor(ageSeconds / 60),
     }
-  }, [selectedTrip, routeStops, stops, userPos])
+  }, [selectedTrip, routeStops, stops, userPos, hasValidUserPos, positionsByTrip, speedsByTrip])
 
   const filterChips = useMemo(() => {
-    const list = [{ key: 'all', code: 'All Buses' }]
+    const list = [{ key: 'all', code: t('live.all_buses', 'All Buses') }]
     const seen = new Set()
-    for (const t of trips) {
-      const code = t.route?.code
+    for (const tr of trips) {
+      const code = tr.route?.code
       if (code && !seen.has(code)) {
         seen.add(code)
-        list.push({ key: code, code: `Route ${code}` })
+        list.push({ key: code, code: `${t('live.route_prefix', 'Route')} ${code}` })
       }
     }
     return list
-  }, [trips])
+  }, [trips, t])
 
   const handleReportCrowd = async (level) => {
     if (!user) {
       setCrowdError('login_required')
       return
     }
+    if (!selectedTrip?.id) return
     setCrowdReporting(true)
     setCrowdError(null)
     try {
-      const res = await reportCrowd(selectedTrip.id, level, user.id)
+      const res = await reportCrowd(selectedTrip.id, level)
       if (res.success) {
         addToast(t('passenger.crowd_reported_success') || 'Thank you for reporting crowd level!', 'success')
         setShowCrowdModal(false)
@@ -177,6 +222,8 @@ export default function LivePage() {
     }
   }
 
+  const effectiveCrowd = selectedTrip?.effective_crowd ?? selectedTrip?.crowd_level ?? 'unknown'
+
   return (
     <div className="space-y-3.5 pb-6">
       {/* 1. Header with LiveDot */}
@@ -184,28 +231,28 @@ export default function LivePage() {
         <div className="flex items-center gap-2">
           <LiveDot />
           <h1 className="font-heading font-extrabold text-xl text-ink-950 tracking-tight">
-            Live Buses
+            {t('live.title', 'Live Buses')}
           </h1>
           <span className="text-xs font-bold text-cobalt-500 bg-sky-100 px-2.5 py-0.5 rounded-full">
-            {trips.length} active
+            {trips.length} {t('live.active_label', 'active')}
           </span>
         </div>
 
         {isReconnecting && (
-          <div className="flex items-center gap-1.5 text-xs font-bold text-amber-600 bg-amber-100 px-2.5 py-1 rounded-full">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-[#7A4D00] dark:text-amber-300 bg-amber-100 dark:bg-amber-950/60 px-2.5 py-1 rounded-full">
             <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-            <span>Reconnecting</span>
+            <span>{t('live.reconnecting', 'Reconnecting')}</span>
           </div>
         )}
       </div>
 
       {/* 2. Map Card (Height 300px per Section 6) */}
-      <MapCard height={300} />
+      <MapCard height={300} title={t('live.map_title', 'Live Bus Map')} />
 
       {/* 3. Location Banner */}
       <LocationBanner />
 
-      {/* 4. Leave-Now Comparison Panel as Gradient Card */}
+      {/* 4. Leave-Now Comparison Panel */}
       {selectedTrip && (
         <UserBusComparison
           userPos={userPos}
@@ -213,6 +260,7 @@ export default function LivePage() {
           stops={stops}
           routeStops={routeStops}
           schedules={schedules}
+          boardingStopId={chosenBoardingStopId}
         />
       )}
 
@@ -225,10 +273,11 @@ export default function LivePage() {
               key={chip.key}
               type="button"
               onClick={() => setSelectedRouteCode(chip.key)}
-              className={`relative px-3.5 py-1.5 rounded-full text-xs font-bold transition-all shrink-0 active:scale-95 ${isSelected
-                ? 'text-white shadow-xs'
-                : 'text-muted bg-surface border border-line hover:text-text'
-                }`}
+              className={`relative px-3.5 py-1.5 rounded-full text-xs font-bold transition-all shrink-0 active:scale-95 ${
+                isSelected
+                  ? 'text-white shadow-xs'
+                  : 'text-muted bg-surface border border-line hover:text-text'
+              }`}
               style={isSelected ? { background: 'var(--gradient-brand)' } : {}}
             >
               {chip.code}
@@ -244,70 +293,132 @@ export default function LivePage() {
           style={{ boxShadow: 'var(--shadow-soft)' }}
         >
           {/* Header */}
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <RouteBadge
-                code={selectedTrip.route?.code}
-                size="md"
-              />
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <RouteBadge code={selectedTrip.route?.code} size="md" />
               <div className="min-w-0">
                 <h3 className="text-xs font-bold font-heading text-ink-950 truncate">
                   {localName(selectedTrip.route, i18n.language)}
                 </h3>
                 <span className="text-[10px] text-muted font-mono block">
-                  Bus: {selectedTrip.bus?.reg_no || 'KA-25-1001'}
+                  {t('live.bus_prefix', 'Bus')}: {selectedTrip.bus?.reg_no || '---'}
+                  {tripDetails.isRealSpeed && tripDetails.displaySpeedKmh
+                    ? ` • ${tripDetails.displaySpeedKmh} km/h`
+                    : selectedTrip.status === 'breakdown'
+                      ? ` • ${t('live.stopped_status', 'Stopped')}`
+                      : ''}
                 </span>
               </div>
             </div>
 
-            {/* Status Chip */}
-            <div>
-              {tripDetails.isStale ? (
-                <span className="px-2.5 py-0.5 bg-sky-100 text-muted text-[10px] font-bold rounded-full">
-                  Last seen {tripDetails.ageMinutes}m ago
+            {/* Status Chip (Check breakdown & delayed before stale!) */}
+            <div className="shrink-0">
+              {selectedTrip.status === 'breakdown' ? (
+                <span className="px-2.5 py-0.5 bg-danger/15 text-danger text-[10px] font-bold rounded-full inline-flex items-center gap-1">
+                  <ShieldAlert className="w-3 h-3" />
+                  <span>{t('live.breakdown', 'Breakdown')}</span>
                 </span>
               ) : selectedTrip.status === 'delayed' ? (
-                <span className="px-2.5 py-0.5 bg-amber-100 text-amber-700 text-[10px] font-bold rounded-full">
-                  Delayed
+                <span className="px-2.5 py-0.5 bg-amber-100 text-[#7A4D00] dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold rounded-full inline-flex items-center gap-1">
+                  <AlertTriangle className="w-3 h-3" />
+                  <span>{t('live.delayed', 'Delayed')}</span>
                 </span>
-              ) : selectedTrip.status === 'breakdown' ? (
-                <span className="px-2.5 py-0.5 bg-danger/10 text-danger text-[10px] font-bold rounded-full">
-                  Breakdown
+              ) : tripDetails.isStale ? (
+                <span className="px-2.5 py-0.5 bg-sky-100 text-muted text-[10px] font-bold rounded-full">
+                  {t('live.last_seen', { mins: tripDetails.ageMinutes, defaultValue: `Last seen ${tripDetails.ageMinutes}m ago` })}
                 </span>
               ) : (
                 <span className="px-2.5 py-0.5 bg-amber-500 text-navy-900 text-[10px] font-bold rounded-full flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-navy-900 animate-pulse" />
-                  On time
+                  <span>{t('live.on_time', 'On time')}</span>
                 </span>
               )}
             </div>
           </div>
 
-          {/* Next stop and Countdown ETA */}
-          <div className="p-3 bg-sky-50 rounded-[14px] flex items-center justify-between border border-line">
-            <div>
+          {/* Delay / Breakdown Notice Banner */}
+          {selectedTrip.status === 'breakdown' && (
+            <div className="p-2.5 bg-danger/10 border border-danger/30 rounded-[12px] text-xs text-danger font-semibold flex items-start gap-2">
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                {selectedTrip.breakdown_note
+                  ? `${t('live.breakdown_notice', 'Bus breakdown')}: ${selectedTrip.breakdown_note}`
+                  : t('live.breakdown_notice_default', 'This bus has reported a breakdown. Arrival times are delayed.')}
+              </span>
+            </div>
+          )}
+
+          {selectedTrip.status === 'delayed' && (
+            <div className="p-2.5 bg-amber-100/70 dark:bg-amber-950/40 border border-amber-500/30 rounded-[12px] text-xs text-[#7A4D00] dark:text-amber-200 font-semibold flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                {selectedTrip.delay_reason || selectedTrip.delay_minutes
+                  ? `${t('live.delay_notice', 'Bus delayed')}${selectedTrip.delay_minutes ? ` (~${selectedTrip.delay_minutes} min)` : ''}${selectedTrip.delay_reason ? `: ${selectedTrip.delay_reason}` : ''}`
+                  : t('live.delay_notice_default', 'This bus is currently running behind schedule.')}
+              </span>
+            </div>
+          )}
+
+          {/* Next stop + Bus ETA to Next Stop + Walk to this stop */}
+          <div className="p-3 bg-sky-50 dark:bg-surface-2 rounded-[14px] flex items-center justify-between gap-3 border border-line">
+            <div className="min-w-0 flex-1 space-y-0.5">
               <span className="text-[10px] font-bold uppercase tracking-wider text-muted block">
-                Next Stop
+                {t('live.next_stop', 'Next Stop')}
               </span>
               <p className="text-xs font-bold text-ink-950 truncate font-heading">
-                {tripDetails.nextStop?.stop?.name_en || 'Approaching stop'}
+                {localName(tripDetails.nextStop?.stop, i18n.language) || t('live.approaching_stop', 'Approaching stop')}
               </p>
-              <span className="text-[10px] text-muted">
-                {tripDetails.remainingKm} km away &bull; {tripDetails.speedKmh} km/h
-              </span>
+
+              {/* Walk to this stop OR Turn on location hint */}
+              {isLocationDenied ? (
+                <button
+                  type="button"
+                  onClick={() => setShowLocationModal(true)}
+                  className="text-[11px] font-bold text-brand hover:underline inline-flex items-center gap-1 cursor-pointer mt-0.5"
+                >
+                  <MapPinOff className="w-3 h-3" />
+                  <span>{t('live.turn_on_location', 'Turn on location')}</span>
+                </button>
+              ) : tripDetails.walkToNextStop ? (
+                <span className="text-[11px] text-muted font-medium flex items-center gap-1 mt-0.5">
+                  <Footprints className="w-3 h-3 text-cobalt-500 shrink-0" />
+                  <span>
+                    {tripDetails.walkToNextStop.isUnder100m
+                      ? t('live.walk_to_stop_meters', {
+                          meters: tripDetails.walkToNextStop.distanceMeters,
+                          defaultValue: `Walk to this stop: ${tripDetails.walkToNextStop.distanceMeters} m`,
+                        })
+                      : t('live.walk_to_stop_min', {
+                          min: tripDetails.walkToNextStop.walkMinutes,
+                          defaultValue: `Walk to this stop: ${tripDetails.walkToNextStop.walkMinutes} min`,
+                        })}
+                  </span>
+                </span>
+              ) : null}
             </div>
 
             <div className="text-right shrink-0">
-              <Countdown value={tripDetails.etaMinutes} label="ETA" unit="min" />
+              {selectedTrip.status === 'breakdown' ? (
+                <div className="px-2.5 py-1.5 rounded-[12px] bg-danger/15 text-danger font-heading font-extrabold text-xs">
+                  {t('live.delayed', 'Delayed')}
+                </div>
+              ) : (
+                <Countdown value={tripDetails.etaMinutes} label={t('live.eta_label', 'ETA')} unit={t('live.min_short', 'min')} />
+              )}
             </div>
           </div>
 
           {/* Route progress */}
           <div>
             <div className="flex items-center justify-between text-[10px] font-semibold text-muted mb-1">
-              <span>Origin</span>
-              <span>{tripDetails.progressPercent}% of route completed</span>
-              <span>Destination</span>
+              <span>{t('live.origin', 'Origin')}</span>
+              <span>
+                {t('live.route_completed', {
+                  pct: tripDetails.progressPercent,
+                  defaultValue: `${tripDetails.progressPercent}% of route completed`,
+                })}
+              </span>
+              <span>{t('live.destination', 'Destination')}</span>
             </div>
             <div className="w-full h-2 bg-sky-100 rounded-full overflow-hidden">
               <motion.div
@@ -322,14 +433,17 @@ export default function LivePage() {
 
           {/* Crowd & Report Action */}
           <div className="flex items-center justify-between pt-2 border-t border-line text-xs">
-            <CrowdMeter level={selectedTrip.crowd_level || 1} />
+            <CrowdMeter level={effectiveCrowd} />
             <button
               type="button"
-              onClick={() => setShowCrowdModal(true)}
-              className="text-xs font-bold text-cobalt-500 hover:underline flex items-center gap-1"
+              onClick={() => {
+                setCrowdError(null)
+                setShowCrowdModal(true)
+              }}
+              className="text-xs font-bold text-cobalt-500 hover:underline flex items-center gap-1 cursor-pointer"
             >
               <Users className="w-3.5 h-3.5" />
-              <span>Report crowd</span>
+              <span>{t('live.report_crowd', 'Report crowd')}</span>
             </button>
           </div>
         </div>
@@ -338,21 +452,23 @@ export default function LivePage() {
       {/* 7. Active Bus List */}
       <div className="space-y-2 pt-1">
         <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
-          Active Buses ({filteredTrips.length})
+          {t('live.active_buses_count', { count: filteredTrips.length, defaultValue: `Active Buses (${filteredTrips.length})` })}
         </h3>
 
         {filteredTrips.length === 0 ? (
           <EmptyState
-            title="No active buses for this route"
-            description="Buses appear automatically when drivers start GPS tracking."
+            title={t('live.no_active_buses', 'No active buses for this route')}
+            description={t('live.no_active_buses_desc', 'Buses appear automatically when drivers start GPS tracking.')}
           />
         ) : (
           filteredTrips.map((trip) => {
             const isSelected = selectedTrip?.id === trip.id
             const tripDistKm =
-              userPos && trip.position?.lat && trip.position?.lng
-                ? haversine(userPos.lat, userPos.lng, trip.position.lat, trip.position.lng)
+              hasValidUserPos && trip.position?.lat != null && trip.position?.lng != null
+                ? haversine(Number(userPos.lat), Number(userPos.lng), trip.position.lat, trip.position.lng)
                 : null
+
+            const cardCrowd = trip.effective_crowd ?? trip.crowd_level ?? 'unknown'
 
             return (
               <div
@@ -360,10 +476,17 @@ export default function LivePage() {
                 onClick={() => setSelectedTripId(trip.id)}
                 role="button"
                 tabIndex={0}
-                className={`p-3.5 rounded-[20px] border transition-all flex items-center justify-between cursor-pointer active:scale-[0.99] ${isSelected
-                  ? 'bg-surface-2 border-brand shadow-soft'
-                  : 'bg-surface hover:border-brand border-line shadow-xs'
-                  }`}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setSelectedTripId(trip.id)
+                  }
+                }}
+                className={`p-3.5 rounded-[20px] border transition-all flex items-center justify-between cursor-pointer active:scale-[0.99] ${
+                  isSelected
+                    ? 'bg-surface-2 border-brand shadow-soft'
+                    : 'bg-surface hover:border-brand border-line shadow-xs'
+                }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="shrink-0 flex items-center gap-1.5">
@@ -374,18 +497,28 @@ export default function LivePage() {
                     <p className="text-xs font-bold text-ink-950 font-heading truncate">
                       {localName(trip.route, i18n.language)}
                     </p>
-                    <div className="flex items-center gap-2 mt-0.5">
+                    <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                       <span className="text-[10px] text-muted font-mono">
-                        {trip.bus?.reg_no || 'KA-25-1001'}
+                        {trip.bus?.reg_no || '---'}
                       </span>
-                      {tripDistKm !== null && (
+                      {trip.status === 'breakdown' && (
+                        <span className="text-[9.5px] font-bold text-danger bg-danger/10 px-1.5 py-0.2 rounded-full">
+                          {t('live.breakdown', 'Breakdown')}
+                        </span>
+                      )}
+                      {trip.status === 'delayed' && (
+                        <span className="text-[9.5px] font-bold text-[#7A4D00] dark:text-amber-300 bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.2 rounded-full">
+                          {t('live.delayed', 'Delayed')}
+                        </span>
+                      )}
+                      {tripDistKm !== null && Number.isFinite(tripDistKm) && (
                         <span className="text-[10px] text-cobalt-500 font-bold flex items-center gap-0.5">
                           <Navigation className="w-2.5 h-2.5" />
                           <span>
                             {tripDistKm < 1
                               ? `${Math.round(tripDistKm * 1000)}m`
                               : `${tripDistKm.toFixed(1)}km`}{' '}
-                            away
+                            {t('live.away_label', 'away')}
                           </span>
                         </span>
                       )}
@@ -394,7 +527,7 @@ export default function LivePage() {
                 </div>
 
                 <div className="flex items-center gap-2.5 shrink-0">
-                  <CrowdMeter level={trip.crowd_level || 1} />
+                  <CrowdMeter level={cardCrowd} />
                   <ChevronRight className="w-4 h-4 text-muted" />
                 </div>
               </div>
@@ -402,6 +535,13 @@ export default function LivePage() {
           })
         )}
       </div>
+
+      {/* Location Permission Modal when tapping "Turn on location" */}
+      <LocationPermissionModal
+        isOpen={showLocationModal}
+        onClose={() => setShowLocationModal(false)}
+        onPermissionGranted={() => startLocation()}
+      />
 
       {/* Crowd Reporting Modal */}
       <AnimatePresence>
@@ -415,7 +555,7 @@ export default function LivePage() {
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-extrabold text-ink-950 font-heading">
-                  Report Crowd Level
+                  {t('live.report_crowd_title', 'Report Crowd Level')}
                 </h3>
                 <button
                   type="button"
@@ -429,7 +569,7 @@ export default function LivePage() {
               {crowdError === 'login_required' ? (
                 <div className="space-y-3 text-center py-2">
                   <p className="text-xs text-muted">
-                    Please log in to report crowd levels and help your community.
+                    {t('live.crowd_login_prompt', 'Please log in to report crowd levels and help your community.')}
                   </p>
                   <Link
                     to="/login"
@@ -437,45 +577,52 @@ export default function LivePage() {
                     style={{ background: 'var(--gradient-brand)' }}
                   >
                     <LogIn className="w-4 h-4" />
-                    <span>Log in</span>
+                    <span>{t('auth.login', 'Log in')}</span>
                   </Link>
                 </div>
               ) : crowdError === 'rate_limited' ? (
-                <div className="p-3 bg-amber-100 rounded-[14px] text-xs text-amber-700 font-medium">
-                  You already reported recently for this trip. Thank you!
+                <div className="p-3 bg-amber-100 dark:bg-amber-950/50 rounded-[14px] text-xs text-[#7A4D00] dark:text-amber-200 font-medium">
+                  {t('live.crowd_rate_limited', 'You already reported recently for this trip. Thank you!')}
                 </div>
               ) : (
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    disabled={crowdReporting}
-                    onClick={() => handleReportCrowd(1)}
-                    className="p-3 bg-sky-50 hover:bg-sky-100 border border-line rounded-[16px] text-center transition flex flex-col items-center gap-1.5 active:scale-95"
-                  >
-                    <span className="text-xl">💺</span>
-                    <span className="text-xs font-bold text-ink-950">Seats free</span>
-                  </button>
+                <>
+                  {crowdError === 'failed' && (
+                    <div className="p-2.5 bg-danger/10 rounded-[12px] text-xs text-danger font-semibold">
+                      {t('toast.network_error', 'Network error. Please try again.')}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      disabled={crowdReporting}
+                      onClick={() => handleReportCrowd('empty')}
+                      className="p-3 bg-sky-50 dark:bg-surface-2 hover:bg-sky-100 border border-line rounded-[16px] text-center transition flex flex-col items-center gap-1.5 active:scale-95 cursor-pointer"
+                    >
+                      <span className="text-xl">💺</span>
+                      <span className="text-xs font-bold text-ink-950">{t('crowd.empty', 'Seats free')}</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    disabled={crowdReporting}
-                    onClick={() => handleReportCrowd(2)}
-                    className="p-3 bg-amber-100/60 hover:bg-amber-100 border border-amber-500/30 rounded-[16px] text-center transition flex flex-col items-center gap-1.5 active:scale-95"
-                  >
-                    <span className="text-xl">🚶</span>
-                    <span className="text-xs font-bold text-ink-950">Filling up</span>
-                  </button>
+                    <button
+                      type="button"
+                      disabled={crowdReporting}
+                      onClick={() => handleReportCrowd('moderate')}
+                      className="p-3 bg-amber-100/70 dark:bg-amber-950/40 hover:bg-amber-100 border border-amber-500/30 rounded-[16px] text-center transition flex flex-col items-center gap-1.5 active:scale-95 cursor-pointer"
+                    >
+                      <span className="text-xl">🚶</span>
+                      <span className="text-xs font-bold text-[#7A4D00] dark:text-amber-200">{t('crowd.moderate', 'Filling up')}</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    disabled={crowdReporting}
-                    onClick={() => handleReportCrowd(3)}
-                    className="p-3 bg-danger/10 hover:bg-danger/20 border border-danger/30 rounded-[16px] text-center transition flex flex-col items-center gap-1.5 active:scale-95"
-                  >
-                    <span className="text-xl">👥</span>
-                    <span className="text-xs font-bold text-danger">Packed</span>
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      disabled={crowdReporting}
+                      onClick={() => handleReportCrowd('full')}
+                      className="p-3 bg-danger/10 hover:bg-danger/20 border border-danger/30 rounded-[16px] text-center transition flex flex-col items-center gap-1.5 active:scale-95 cursor-pointer"
+                    >
+                      <span className="text-xl">👥</span>
+                      <span className="text-xs font-bold text-danger">{t('crowd.full', 'Packed')}</span>
+                    </button>
+                  </div>
+                </>
               )}
             </motion.div>
           </div>

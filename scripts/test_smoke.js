@@ -28,6 +28,9 @@ const guestRoutes = [
   '/help',
   '/login',
   '/register',
+  '/signup',
+  '/driver/signup',
+  '/driver/signin',
   '/forgot-password',
 ]
 
@@ -213,9 +216,8 @@ async function runSmokeTests() {
     const adminPage = await adminContext.newPage()
     await adminPage.addInitScript(() => {
       sessionStorage.setItem('nb_splash_shown', 'true')
-      sessionStorage.setItem('nb_mock_admin', 'true')
       window.__mockAuth = {
-        user: { id: 'admin-uuid-9999', email: 'admin@nammoorubus.in' },
+        user: { id: 'admin-uuid-9999', email: 'admin-ci@test.local' },
         profile: {
           id: 'admin-uuid-9999',
           role: 'admin',

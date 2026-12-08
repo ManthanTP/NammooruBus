@@ -1,17 +1,27 @@
 /**
- * Live ETA and Next-Stop Calculations per PRD 8.2.
+ * Live ETA and Next-Stop Calculations per PRD 8.2 + Phase 9 stabilization.
  *
- * - Projects bus position on route polyline.
- * - Computes remaining distance in the travel direction.
- * - Moving average speed clamped to 8 - 30 km/h (default 17 km/h).
- * - ETA minutes = (remaining km / speed * 60) + (0.5 min * remaining stops), clamped to minimum 1 min.
+ * - Projects bus position onto route road path (if available) or stop polyline.
+ * - Speed source order:
+ *   1) Reported GPS speed if > 1 km/h
+ *   2) Speed computed from last 2-3 position updates (distance / time)
+ *   3) Default city speed of 20 km/h
+ * - Clamped to 8 - 30 km/h for ETA.
+ * - Never emits NaN, Infinity, "0 km/h", or null speed values.
  */
 
-import { haversine, projectPointOnPolyline } from './geo'
+import { haversine, normalizePolylineCoords, projectPointOnPolyline } from './geo'
 
 export const MIN_SPEED_KMH = 8
 export const MAX_SPEED_KMH = 30
 export const DEFAULT_SPEED_KMH = 17
+export const DEFAULT_CITY_SPEED_KMH = 20
+
+export function clampEtaSpeed(speedKmh) {
+  const num = Number(speedKmh)
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_CITY_SPEED_KMH
+  return Math.max(MIN_SPEED_KMH, Math.min(MAX_SPEED_KMH, Math.round(num * 10) / 10))
+}
 
 /**
  * Calculates moving average speed clamped between 8 and 30 km/h.
@@ -20,9 +30,10 @@ export const DEFAULT_SPEED_KMH = 17
  * @returns {number}
  */
 export function computeMovingAverageSpeed(speedHistory = [], fallbackSpeed = DEFAULT_SPEED_KMH) {
-  const validSpeeds = speedHistory
+  const validSpeeds = (speedHistory || [])
     .map((s) => (typeof s === 'number' ? s : s?.speed_kmh))
-    .filter((s) => typeof s === 'number' && !isNaN(s) && s > 0)
+    .map((s) => Number(s))
+    .filter((s) => Number.isFinite(s) && s > 1)
 
   if (validSpeeds.length === 0) return fallbackSpeed
 
@@ -31,37 +42,138 @@ export function computeMovingAverageSpeed(speedHistory = [], fallbackSpeed = DEF
 }
 
 /**
+ * Resolves bus speed from reported GPS speed, recent position deltas, or default city speed.
+ *
+ * @param {Object} params
+ * @param {number|null|undefined} params.reportedSpeedKmh
+ * @param {Array<{lat:number, lng:number, updated_at?:string|number, timestamp?:number, speed_kmh?:number}>} [params.positionHistory]
+ * @param {Array<number>} [params.speedHistory]
+ * @param {string} [params.status]
+ * @returns {{ etaSpeedKmh: number, displaySpeedKmh: number|null, isRealSpeed: boolean, isStationary: boolean }}
+ */
+export function resolveBusSpeed({
+  reportedSpeedKmh,
+  positionHistory = [],
+  speedHistory = [],
+  status = 'active',
+} = {}) {
+  if (status === 'breakdown' || status === 'paused') {
+    return {
+      etaSpeedKmh: DEFAULT_CITY_SPEED_KMH,
+      displaySpeedKmh: null,
+      isRealSpeed: false,
+      isStationary: true,
+    }
+  }
+
+  // 1) Reported GPS speed if > 1 km/h
+  if (reportedSpeedKmh !== null && reportedSpeedKmh !== undefined && reportedSpeedKmh !== '') {
+    const rep = Number(reportedSpeedKmh)
+    if (Number.isFinite(rep) && rep > 1 && rep <= 120) {
+      return {
+        etaSpeedKmh: clampEtaSpeed(rep),
+        displaySpeedKmh: Math.round(rep),
+        isRealSpeed: true,
+        isStationary: false,
+      }
+    }
+  }
+
+  // 2) Compute speed from last 2-3 valid position updates
+  const recentPoints = (positionHistory || [])
+    .filter((p) => {
+      const lat = Number(p?.lat)
+      const lng = Number(p?.lng)
+      const ts = p?.timestamp ? Number(p.timestamp) : (p?.updated_at ? new Date(p.updated_at).getTime() : NaN)
+      return Number.isFinite(lat) && Number.isFinite(lng) && Number.isFinite(ts)
+    })
+    .slice(-3)
+
+  if (recentPoints.length >= 2) {
+    let totalKm = 0
+    let totalHours = 0
+    for (let i = 1; i < recentPoints.length; i++) {
+      const prev = recentPoints[i - 1]
+      const curr = recentPoints[i]
+      const prevTs = prev.timestamp ? Number(prev.timestamp) : new Date(prev.updated_at).getTime()
+      const currTs = curr.timestamp ? Number(curr.timestamp) : new Date(curr.updated_at).getTime()
+      const dtHours = (currTs - prevTs) / 3600000
+      if (dtHours > 0) {
+        totalKm += haversine(prev.lat, prev.lng, curr.lat, curr.lng)
+        totalHours += dtHours
+      }
+    }
+
+    const totalMeters = totalKm * 1000
+    if (totalMeters <= 10) {
+      // Position is not changing (tiny jitter or stationary) -> hide speed, use 20 km/h for ETA
+      return {
+        etaSpeedKmh: DEFAULT_CITY_SPEED_KMH,
+        displaySpeedKmh: null,
+        isRealSpeed: false,
+        isStationary: true,
+      }
+    }
+
+    if (totalHours > 0) {
+      const derivedKmh = totalKm / totalHours
+      if (Number.isFinite(derivedKmh) && derivedKmh > 1 && derivedKmh <= 120) {
+        return {
+          etaSpeedKmh: clampEtaSpeed(derivedKmh),
+          displaySpeedKmh: Math.round(derivedKmh),
+          isRealSpeed: true,
+          isStationary: false,
+        }
+      }
+      if (Number.isFinite(derivedKmh) && derivedKmh <= 1) {
+        return {
+          etaSpeedKmh: DEFAULT_CITY_SPEED_KMH,
+          displaySpeedKmh: null,
+          isRealSpeed: false,
+          isStationary: true,
+        }
+      }
+    }
+  }
+
+  // Fallback check on speedHistory only for real speeds > 1
+  const validHist = (speedHistory || [])
+    .map((s) => Number(typeof s === 'number' ? s : s?.speed_kmh))
+    .filter((s) => Number.isFinite(s) && s > 1 && s <= 120)
+
+  if (validHist.length > 0) {
+    const avg = validHist.reduce((sum, s) => sum + s, 0) / validHist.length
+    return {
+      etaSpeedKmh: clampEtaSpeed(avg),
+      displaySpeedKmh: Math.round(avg),
+      isRealSpeed: true,
+      isStationary: false,
+    }
+  }
+
+  // 3) Default city speed 20 km/h (speed is not real so do not show a fake speed line)
+  return {
+    etaSpeedKmh: DEFAULT_CITY_SPEED_KMH,
+    displaySpeedKmh: null,
+    isRealSpeed: false,
+    isStationary: false,
+  }
+}
+
+/**
  * Normalizes stops along travel direction.
  * Direction 0: seq ascending (first to last).
  * Direction 1: seq descending (last to first).
- * @param {Array<Object>} routeStops
- * @param {number} direction
- * @returns {Array<Object>}
  */
 export function getDirectedStops(routeStops = [], direction = 0) {
-  const sorted = [...routeStops].sort((a, b) => a.seq - b.seq)
+  const sorted = [...routeStops].sort(
+    (a, b) => (a.seq ?? a.stop_sequence ?? 0) - (b.seq ?? b.stop_sequence ?? 0)
+  )
   return direction === 1 ? sorted.reverse() : sorted
 }
 
 /**
- * Detects the next stop and calculates remaining distance and ETA to a target stop.
- *
- * @param {Object} params
- * @param {{lat: number, lng: number}} params.busPosition
- * @param {Array<Object>} params.routeStops - Ordered route_stops with stop object ({lat, lng, ...})
- * @param {number} [params.direction=0] - 0 = forward, 1 = reverse
- * @param {string} [params.targetStopId] - Optional destination/passenger stop ID
- * @param {Array<number>} [params.speedHistory] - Recent speeds
- * @returns {{
- *   hasPassed: boolean,
- *   nextStop: Object|null,
- *   nextStopIndex: number,
- *   remainingKm: number,
- *   remainingStopsCount: number,
- *   etaMinutes: number|null,
- *   speedKmh: number,
- *   progressPercent: number
- * }}
+ * Detects the next stop and calculates remaining distance and ETA to a target stop (or next stop).
  */
 export function calculateBusEta({
   busPosition,
@@ -69,8 +181,22 @@ export function calculateBusEta({
   direction = 0,
   targetStopId,
   speedHistory = [],
+  positionHistory = [],
+  routeGeometry = null,
+  status = 'active',
 }) {
-  if (!busPosition || routeStops.length === 0) {
+  const speedInfo = resolveBusSpeed({
+    reportedSpeedKmh: busPosition?.speed_kmh,
+    positionHistory,
+    speedHistory,
+    status,
+  })
+
+  const busLat = Number(busPosition?.lat)
+  const busLng = Number(busPosition?.lng)
+  const hasValidBusPos = Number.isFinite(busLat) && Number.isFinite(busLng)
+
+  if (!hasValidBusPos || routeStops.length === 0) {
     return {
       hasPassed: false,
       nextStop: null,
@@ -78,35 +204,92 @@ export function calculateBusEta({
       remainingKm: 0,
       remainingStopsCount: 0,
       etaMinutes: null,
-      speedKmh: DEFAULT_SPEED_KMH,
+      speedKmh: speedInfo.etaSpeedKmh,
+      displaySpeedKmh: speedInfo.displaySpeedKmh,
+      isRealSpeed: speedInfo.isRealSpeed,
+      isStationary: speedInfo.isStationary,
       progressPercent: 0,
     }
   }
 
-  const directed = getDirectedStops(routeStops, direction)
-  const polyline = directed.map((s) => ({
-    lat: s.stop?.lat ?? s.lat,
-    lng: s.stop?.lng ?? s.lng,
-  }))
+  const directed = getDirectedStops(routeStops, direction).filter((rs) => {
+    const lat = Number(rs.stop?.lat ?? rs.lat)
+    const lng = Number(rs.stop?.lng ?? rs.lng)
+    return Number.isFinite(lat) && Number.isFinite(lng)
+  })
 
-  // Project bus onto directed polyline
-  const projection = projectPointOnPolyline(busPosition, polyline)
-  const busKmAlong = projection.kmAlongRoute
-
-  // Compute cumulative km to each stop along directed route
-  let cumulativeDist = 0
-  const stopDistances = [0]
-  for (let i = 0; i < polyline.length - 1; i++) {
-    cumulativeDist += haversine(
-      polyline[i].lat,
-      polyline[i].lng,
-      polyline[i + 1].lat,
-      polyline[i + 1].lng
-    )
-    stopDistances.push(cumulativeDist)
+  if (directed.length === 0) {
+    return {
+      hasPassed: false,
+      nextStop: null,
+      nextStopIndex: -1,
+      remainingKm: 0,
+      remainingStopsCount: 0,
+      etaMinutes: null,
+      speedKmh: speedInfo.etaSpeedKmh,
+      displaySpeedKmh: speedInfo.displaySpeedKmh,
+      isRealSpeed: speedInfo.isRealSpeed,
+      isStationary: speedInfo.isStationary,
+      progressPercent: 0,
+    }
   }
 
-  const totalRouteLengthKm = cumulativeDist || 1
+  const stopPolyline = directed.map((s) => ({
+    lat: Number(s.stop?.lat ?? s.lat),
+    lng: Number(s.stop?.lng ?? s.lng),
+  }))
+
+  // Prefer saved OSRM route geometry if available for accurate route-path projection
+  const geomCoords = normalizePolylineCoords(routeGeometry)
+  const directedGeom =
+    geomCoords.length >= 2
+      ? (direction === 1 ? [...geomCoords].reverse() : geomCoords).map(([lat, lng]) => ({ lat, lng }))
+      : null
+
+  let busKmAlong = 0
+  let stopDistances = []
+  let totalRouteLengthKm = 1
+
+  if (directedGeom && directedGeom.length >= 2) {
+    const busProj = projectPointOnPolyline({ lat: busLat, lng: busLng }, directedGeom)
+    busKmAlong = Number.isFinite(busProj.kmAlongRoute) ? busProj.kmAlongRoute : 0
+
+    let geomTotal = 0
+    for (let i = 0; i < directedGeom.length - 1; i++) {
+      geomTotal += haversine(
+        directedGeom[i].lat,
+        directedGeom[i].lng,
+        directedGeom[i + 1].lat,
+        directedGeom[i + 1].lng
+      )
+    }
+    totalRouteLengthKm = geomTotal > 0 ? geomTotal : 1
+
+    let prevStopKm = 0
+    stopDistances = stopPolyline.map((pt, idx) => {
+      if (idx === 0) return 0
+      const p = projectPointOnPolyline(pt, directedGeom)
+      const km = Number.isFinite(p.kmAlongRoute) ? Math.max(prevStopKm, p.kmAlongRoute) : prevStopKm
+      prevStopKm = km
+      return km
+    })
+  } else {
+    const projection = projectPointOnPolyline({ lat: busLat, lng: busLng }, stopPolyline)
+    busKmAlong = Number.isFinite(projection.kmAlongRoute) ? projection.kmAlongRoute : 0
+
+    let cumulativeDist = 0
+    stopDistances = [0]
+    for (let i = 0; i < stopPolyline.length - 1; i++) {
+      cumulativeDist += haversine(
+        stopPolyline[i].lat,
+        stopPolyline[i].lng,
+        stopPolyline[i + 1].lat,
+        stopPolyline[i + 1].lng
+      )
+      stopDistances.push(cumulativeDist)
+    }
+    totalRouteLengthKm = cumulativeDist > 0 ? cumulativeDist : 1
+  }
 
   // Detect Next Stop: first stop where stop distance > bus projected distance (with 50m tolerance)
   let nextIdx = 0
@@ -115,11 +298,8 @@ export function calculateBusEta({
   }
 
   const nextStop = directed[nextIdx] || directed[directed.length - 1]
-
-  // Overall route progress percentage (0 to 100%)
   const progressPercent = Math.min(100, Math.max(0, Math.round((busKmAlong / totalRouteLengthKm) * 100)))
-
-  const speedKmh = computeMovingAverageSpeed(speedHistory)
+  const speedKmh = speedInfo.etaSpeedKmh
 
   // Target Stop calculations
   if (targetStopId) {
@@ -134,6 +314,9 @@ export function calculateBusEta({
         remainingStopsCount: 0,
         etaMinutes: null,
         speedKmh,
+        displaySpeedKmh: speedInfo.displaySpeedKmh,
+        isRealSpeed: speedInfo.isRealSpeed,
+        isStationary: speedInfo.isStationary,
         progressPercent,
       }
     }
@@ -150,15 +333,17 @@ export function calculateBusEta({
         remainingStopsCount: 0,
         etaMinutes: null,
         speedKmh,
+        displaySpeedKmh: speedInfo.displaySpeedKmh,
+        isRealSpeed: speedInfo.isRealSpeed,
+        isStationary: speedInfo.isStationary,
         progressPercent,
       }
     }
 
     const remainingKm = Math.max(0, targetKmAlong - busKmAlong)
     const remainingStopsCount = Math.max(0, targetIdx - nextIdx)
-    // ETA = km / speed * 60 + 0.5 min per remaining stop, min 1
     const rawMinutes = (remainingKm / speedKmh) * 60 + remainingStopsCount * 0.5
-    const etaMinutes = Math.max(1, Math.round(rawMinutes))
+    const etaMinutes = Number.isFinite(rawMinutes) ? Math.max(1, Math.round(rawMinutes)) : 1
 
     return {
       hasPassed: false,
@@ -168,22 +353,29 @@ export function calculateBusEta({
       remainingStopsCount,
       etaMinutes,
       speedKmh,
+      displaySpeedKmh: speedInfo.displaySpeedKmh,
+      isRealSpeed: speedInfo.isRealSpeed,
+      isStationary: speedInfo.isStationary,
       progressPercent,
     }
   }
 
   // Next stop ETA if no target stop specified
   const distToNext = Math.max(0, stopDistances[nextIdx] - busKmAlong)
-  const etaToNext = Math.max(1, Math.round((distToNext / speedKmh) * 60))
+  const rawEtaToNext = (distToNext / speedKmh) * 60
+  const etaToNext = Number.isFinite(rawEtaToNext) ? Math.max(1, Math.round(rawEtaToNext)) : 1
 
   return {
     hasPassed: false,
     nextStop,
     nextStopIndex: nextIdx,
     remainingKm: Math.round(distToNext * 10) / 10,
-    remainingStopsCount: directed.length - 1 - nextIdx,
+    remainingStopsCount: Math.max(0, directed.length - 1 - nextIdx),
     etaMinutes: etaToNext,
     speedKmh,
+    displaySpeedKmh: speedInfo.displaySpeedKmh,
+    isRealSpeed: speedInfo.isRealSpeed,
+    isStationary: speedInfo.isStationary,
     progressPercent,
   }
 }

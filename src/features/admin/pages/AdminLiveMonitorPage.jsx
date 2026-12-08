@@ -255,8 +255,8 @@ export default function AdminLiveMonitorPage() {
           onClick={() => setFilter('delayed')}
           className={`px-3 py-1.5 rounded-input text-xs font-bold transition flex items-center gap-1.5 ${
             filter === 'delayed'
-              ? 'bg-warning text-ink shadow-soft'
-              : 'bg-surface border border-line text-warning hover:bg-warning/10'
+              ? 'bg-warning text-navy-900 shadow-soft'
+              : 'bg-surface border border-line text-amber-text hover:bg-amber-soft/50'
           }`}
         >
           <AlertTriangle className="w-3.5 h-3.5" />

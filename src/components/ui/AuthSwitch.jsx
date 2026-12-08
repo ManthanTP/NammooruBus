@@ -13,7 +13,7 @@ export default function AuthSwitch({ mode = 'login' }) {
     ? (t('auth.new_to_app') || 'New to Nammooru Bus?')
     : (t('auth.already_have_account') || 'Already have an account?')
 
-  const to = isLogin ? '/register' : '/login'
+  const to = isLogin ? '/signup' : '/login'
   const actionLabel = isLogin
     ? (t('auth.register') || 'Create account')
     : (t('auth.sign_in') || 'Sign in')

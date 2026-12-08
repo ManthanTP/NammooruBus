@@ -56,9 +56,8 @@ VITE_TILE_ATTRIBUTION=&copy; <a href="https://www.openstreetmap.org/copyright">O
 VITE_DEFAULT_LAT=15.3647
 VITE_DEFAULT_LNG=75.1240
 
-# App URL and Secret Admin Key
+# App URL
 VITE_APP_URL=https://nammoorubus.vercel.app/
-VITE_ADMIN_SECRET_KEY=nammooru-admin-secret-2026
 ```
 
 ---
@@ -74,14 +73,14 @@ Run the SQL scripts in your Supabase SQL Editor in the following exact sequence:
 5. `supabase/seed.sql`: Sample/demo data for Hubballi stops, routes, fares, and initial timetable. *(Note: sample data for demonstration; see `docs/SURVEY_CHECKLIST.md` for actual field survey procedures).*
 
 ### Creating the First Admin
-1. Register an account in the web app at `/register` (e.g. `admin@nammooru.in`).
-2. Run this query in the Supabase SQL editor:
+1. Create your admin user in Supabase Authentication (Dashboard -> Authentication -> Users -> Add user) or promote an existing signed-up account.
+2. Run this query in the Supabase SQL editor with your own email address:
    ```sql
    UPDATE public.profiles
    SET role = 'admin'
-   WHERE id = (SELECT id FROM auth.users WHERE email = 'admin@nammooru.in');
+   WHERE id = (SELECT id FROM auth.users WHERE email = '<your-admin-email>');
    ```
-3. Navigate to `/12345678/admin/login` (admin panel link is kept private and never exposed on public pages) and log in using your email, password, and `VITE_ADMIN_SECRET_KEY`.
+3. Navigate to `/12345678/admin/login` (admin panel link is kept private and never exposed on public pages) and sign in with your email and password.
 
 ---
 

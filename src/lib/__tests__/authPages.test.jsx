@@ -6,6 +6,8 @@ import i18n from '@/i18n'
 import { useAuthStore } from '@/store/authStore'
 import LoginPage from '@/features/passenger/pages/LoginPage'
 import RegisterPage from '@/features/passenger/pages/RegisterPage'
+import DriverSignUpPage from '@/features/driver/pages/DriverSignUpPage'
+import DriverSignInPage from '@/features/driver/pages/DriverSignInPage'
 
 function extractVisibleText(html) {
   // Remove script and style elements
@@ -116,6 +118,65 @@ describe('Phase 5.9: Auth Pages i18n and Parity Verification', () => {
       // Bottom prompt and secondary button
       expect(text).toContain('ಈಗಾಗಲೇ ಖಾತೆ ಇದೆಯೇ?')
       expect(text).toContain('ಸೈನ್ ಇನ್')
+    })
+
+    it('contains no driver key inputs on passenger sign-up', async () => {
+      await i18n.changeLanguage('en')
+      const html = renderToString(
+        <MemoryRouter initialEntries={['/signup']}>
+          <RegisterPage />
+        </MemoryRouter>
+      )
+      expect(html).not.toContain('Driver Secret Key')
+      expect(html).not.toContain('drv-key')
+    })
+  })
+
+  describe('DriverSignUpPage & DriverSignInPage', () => {
+    it('renders DriverSignUpPage in English and Kannada without raw keys', async () => {
+      useAuthStore.setState({ loading: false, initialized: true, user: null, profile: null, session: null })
+      await i18n.changeLanguage('en')
+      const htmlEn = renderToString(
+        <MemoryRouter initialEntries={['/driver/signup']}>
+          <DriverSignUpPage />
+        </MemoryRouter>
+      )
+      const textEn = extractVisibleText(htmlEn)
+      expect(findRawTranslationKeys(textEn)).toEqual([])
+      expect(textEn).toContain('Driver sign up')
+      expect(textEn).toContain('Driver registration key')
+      expect(textEn).toContain('Bus registration number')
+
+      await i18n.changeLanguage('kn')
+      const htmlKn = renderToString(
+        <MemoryRouter initialEntries={['/driver/signup']}>
+          <DriverSignUpPage />
+        </MemoryRouter>
+      )
+      const textKn = extractVisibleText(htmlKn)
+      expect(findRawTranslationKeys(textKn)).toEqual([])
+      expect(textKn).toContain('ಚಾಲಕರ ಸೈನ್ ಅಪ್')
+    })
+
+    it('renders DriverSignInPage in English and Kannada without raw keys', async () => {
+      useAuthStore.setState({ loading: false, initialized: true, user: null, profile: null, session: null })
+      await i18n.changeLanguage('en')
+      const htmlEn = renderToString(
+        <MemoryRouter initialEntries={['/driver/signin']}>
+          <DriverSignInPage />
+        </MemoryRouter>
+      )
+      expect(findRawTranslationKeys(extractVisibleText(htmlEn))).toEqual([])
+      expect(extractVisibleText(htmlEn)).toContain('Driver sign in')
+
+      await i18n.changeLanguage('kn')
+      const htmlKn = renderToString(
+        <MemoryRouter initialEntries={['/driver/signin']}>
+          <DriverSignInPage />
+        </MemoryRouter>
+      )
+      expect(findRawTranslationKeys(extractVisibleText(htmlKn))).toEqual([])
+      expect(extractVisibleText(htmlKn)).toContain('ಚಾಲಕರ ಸೈನ್ ಇನ್')
     })
   })
 })

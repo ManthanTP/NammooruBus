@@ -5,23 +5,33 @@ import L from 'leaflet'
  * Creates custom HTML marker for a moving bus according to Section 5:
  * Rounded cobalt square with white bus-front icon, small amber destination board on top,
  * route number in a tiny pill under it, heading rotates slightly.
- * Stale buses (60s) turn grey; nearest bus gets amber ring.
+ * Stale buses (60s) turn grey; nearest/selected bus gets amber ring; unselected buses dim when another is highlighted.
  */
-function createBusDivIcon(trip, isSelected, isNearest = false) {
+function createBusDivIcon(trip, isSelected, isNearest = false, isDimmed = false) {
   const code = trip.route?.code || trip.route?.route_number || 'BUS'
-  const heading = trip.position?.heading || 0
+  const heading = Number.isFinite(Number(trip.position?.heading)) ? Number(trip.position.heading) : 0
 
   const now = Date.now()
   const updatedAt = trip.position?.updated_at ? new Date(trip.position.updated_at).getTime() : now
   const ageSeconds = Math.floor((now - updatedAt) / 1000)
   const isStale = ageSeconds > 60
 
-  const mainColor = isStale ? '#5B6591' : '#0040FF'
+  const mainColor =
+    trip.status === 'breakdown'
+      ? '#C92A2A'
+      : isStale
+        ? '#5B6591'
+        : '#0040FF'
+
   const ringColor = isSelected ? '#FFB400' : isNearest ? '#FFB400' : 'transparent'
-  const ringStyle = isSelected || isNearest ? `box-shadow: 0 0 0 3px ${ringColor}, 0 4px 12px rgba(0,32,165,0.3);` : 'box-shadow: 0 3px 10px rgba(0,19,110,0.25);'
+  const ringStyle = isSelected || isNearest
+    ? `box-shadow: 0 0 0 3px ${ringColor}, 0 4px 12px rgba(0,32,165,0.3);`
+    : 'box-shadow: 0 3px 10px rgba(0,19,110,0.25);'
+
+  const opacityStyle = isDimmed ? 'opacity: 0.38; transform: scale(0.92);' : 'opacity: 1;'
 
   const html = `
-    <div style="position:relative;display:flex;flex-direction:column;align-items:center;cursor:pointer;">
+    <div style="position:relative;display:flex;flex-direction:column;align-items:center;cursor:pointer;transition:opacity 0.2s ease, transform 0.2s ease;${opacityStyle}">
       <!-- Bus box with heading rotation -->
       <div style="transform: rotate(${heading}deg); transition: transform 0.4s ease;">
         <div style="width:30px;height:30px;background:${mainColor};border-radius:9px;border:2px solid #FFFFFF;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;${ringStyle}">
@@ -55,17 +65,23 @@ function createBusDivIcon(trip, isSelected, isNearest = false) {
   })
 }
 
-export default function BusMarker({ trip, isSelected, isNearest = false, onClick }) {
-  if (!trip?.position?.lat || !trip?.position?.lng) return null
+export default function BusMarker({ trip, isSelected, isNearest = false, isDimmed = false, onClick }) {
+  const lat = Number(trip?.position?.lat)
+  const lng = Number(trip?.position?.lng)
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
 
-  const icon = createBusDivIcon(trip, isSelected, isNearest)
+  const icon = createBusDivIcon(trip, isSelected, isNearest, isDimmed)
 
   return (
     <Marker
-      position={[trip.position.lat, trip.position.lng]}
+      position={[lat, lng]}
       icon={icon}
+      zIndexOffset={isSelected ? 700 : 600}
       eventHandlers={{
-        click: () => {
+        click: (e) => {
+          if (e?.originalEvent) {
+            L.DomEvent.stopPropagation(e.originalEvent)
+          }
           if (onClick) onClick(trip)
         },
       }}

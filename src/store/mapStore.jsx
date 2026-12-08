@@ -10,6 +10,10 @@ export const useMapStore = create((set) => ({
   bounds: null,
   center: null,
   zoom: null,
+  showCoveredPath: false,
+
+  toggleCoveredPath: () => set((s) => ({ showCoveredPath: !s.showCoveredPath })),
+  setShowCoveredPath: (val) => set({ showCoveredPath: Boolean(val) }),
 
   setRoute: (polyline, color = '#0040FF', isApproximate = false) => {
     set({ polyline, routeColor: color, isApproximateRoute: isApproximate, journeyLegs: [] })

@@ -5,6 +5,7 @@ import { motion, LayoutGroup } from 'framer-motion'
 import { ArrowLeft, Clock, Calendar, MapPin } from 'lucide-react'
 import { useDataStore } from '@/store/dataStore'
 import { useMapStore } from '@/store/mapStore'
+import { useLiveStore } from '@/store/liveStore'
 import { localName } from '@/lib/formatters'
 import { fetchDrivingRoute } from '@/lib/roadRouting'
 import RouteBadge from '@/components/ui/RouteBadge'
@@ -18,6 +19,12 @@ export default function RouteDetailPage() {
   const navigate = useNavigate()
   const { routes, routeStops, stops, schedules, loading: storeLoading, initData } = useDataStore()
   const { setRoute, setMarkers, fitBounds, clearMap } = useMapStore()
+  const { trips, selectedTripId, setSelectedTripId } = useLiveStore()
+
+  const routeLiveTrips = useMemo(
+    () => trips.filter((tr) => tr.route_id === id && tr.position?.lat != null && tr.position?.lng != null),
+    [trips, id]
+  )
 
   const [dayType, setDayType] = useState('weekday') // 'weekday' | 'weekend'
 
@@ -89,9 +96,10 @@ export default function RouteDetailPage() {
 
     return () => {
       cancelled = true
+      setSelectedTripId(null)
       clearMap()
     }
-  }, [orderedStops, route, setRoute, setMarkers, fitBounds, clearMap])
+  }, [orderedStops, route, setRoute, setMarkers, fitBounds, clearMap, setSelectedTripId])
 
   if (!route && (storeLoading || stops.length === 0)) {
     return (
@@ -141,7 +149,23 @@ export default function RouteDetailPage() {
       </div>
 
       {/* 2. Small Map Card (Height 240px on Route Detail per Section 3) */}
-      <MapCard height={240} />
+      {routeLiveTrips.length > 0 && (
+        <div className="flex items-center justify-between px-3.5 py-2 rounded-[14px] bg-surface border border-line text-xs">
+          <span className="font-bold text-text">
+            {routeLiveTrips.length} {t('live.active_buses_on_route', 'live bus on this route')}
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedTripId(selectedTripId === routeLiveTrips[0].id ? null : routeLiveTrips[0].id)}
+            className="font-bold text-brand hover:underline cursor-pointer"
+          >
+            {selectedTripId === routeLiveTrips[0].id
+              ? t('live.clear_highlight', 'Clear highlight')
+              : t('live.highlight_live_bus', 'Highlight progress')}
+          </button>
+        </div>
+      )}
+      <MapCard height={240} routeIdFilter={id} allowTripHighlight={true} title={localName(route, i18n.language)} />
 
       {/* 3. Weekday / Weekend Segmented Pill */}
       <SegmentedControl

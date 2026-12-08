@@ -96,7 +96,7 @@ export default function AlertsPage() {
       case 'warning':
         return {
           icon: AlertTriangle,
-          chip: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30',
+          chip: 'bg-amber-soft text-amber-text border border-amber-500/30',
           label: type === 'delay' ? 'Delay' : 'Diversion',
         }
       default:

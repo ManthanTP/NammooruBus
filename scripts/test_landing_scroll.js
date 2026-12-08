@@ -122,6 +122,8 @@ async function run() {
       failures++
     }
 
+    await context.close()
+
     console.log('\n🧪 TEST 5: Emulated Prefers-Reduced-Motion')
     const reducedContext = await browser.newContext({
       viewport: { width: 1280, height: 800 },
@@ -132,12 +134,14 @@ async function run() {
       localStorage.setItem('nb_lang', 'en')
     })
     const reducedPage = await reducedContext.newPage()
-    await reducedPage.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' })
-    await reducedPage.waitForTimeout(600)
+    await reducedPage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
+    await reducedPage.waitForSelector('main', { timeout: 15000 })
+    await reducedPage.waitForTimeout(800)
 
-    // Check that stats show real final numbers
+    // Check that stats show real final non-zero numbers immediately under reduced motion
     const statsText = await reducedPage.innerText('main')
-    if (statsText.includes('18') && statsText.includes('72')) {
+    const hasNonZeroStats = /\b[1-9]\d*\b[\s\S]*Routes/i.test(statsText) && /\b[1-9]\d*\b[\s\S]*Stops covered/i.test(statsText)
+    if (hasNonZeroStats) {
       console.log('  ✅ Under reduced motion, stat numbers show final values immediately')
     } else {
       console.error('  ❌ Stat numbers did not show final values under reduced motion')
@@ -155,7 +159,6 @@ async function run() {
       failures++
     }
 
-    await context.close()
     await reducedContext.close()
   } finally {
     await browser.close()

@@ -1,5 +1,31 @@
 [
   {
+    "versionName": "1.0.7",
+    "versionCode": 8,
+    "releasedAt": "2026-12-08",
+    "apkUrl": "/downloads/nammooru-bus.apk",
+    "apkSize": "7.3 MB",
+    "downloadPage": "/#app",
+    "whatsNewPage": "/whats-new",
+    "title": {
+      "en": "Release v1.0.7 - Stabilize",
+      "kn": "ಆವೃತ್ತಿ v1.0.7 - ಸ್ಥಿರ ಆವೃತ್ತಿ"
+    },
+    "notes": {
+      "en": [
+        "Live bus speed fallback, next-stop walk ETA & route highlight",
+        "Delay, breakdown & crowd reporting with trip logs",
+        "Dedicated atomic driver sign-up & normalized unique bus registration",
+        "Admin user list & fleet controls, Light theme contrast & animated hero bus"
+      ],
+      "kn": [
+        "ಲೈವ್ ಬಸ್ ETA, ಮುಂದಿನ ನಿಲ್ದಾಣ ಮತ್ತು ಮಾರ್ಗ ಹೈಲೈಟ್ ಸುಧಾರಣೆಗಳು",
+        "ವಿಳಂಬ, ಬಸ್ ತೊಂದರೆ ಮತ್ತು ಜನಸಂದಣಿ ವರದಿಗಳು",
+        "ಪ್ರತ್ಯೇಕ ಚಾಲಕ ಸೈನ್-ಅಪ್, ಬಸ್ ನೋಂದಣಿ ತಪಾಸಣೆ ಮತ್ತು ಲಾಗಿನ್ ಸುಧಾರಣೆಗಳು"
+      ]
+    }
+  },
+  {
     "versionName": "1.0.6",
     "versionCode": 7,
     "releasedAt": "2026-11-27",

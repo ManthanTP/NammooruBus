@@ -14,7 +14,15 @@ import { hapticTick } from '@/lib/platform'
  * When expanded: rendered via React Portal to document.body with body scroll lock,
  * history back support, and escape key listener.
  */
-export default function MapCard({ height = 220, isSticky = false, title = 'Explore Map', className = '' }) {
+export default function MapCard({
+  height = 220,
+  isSticky = false,
+  title = 'Explore Map',
+  className = '',
+  routeIdFilter = null,
+  allowTripHighlight = true,
+  showUserBusLink = true,
+}) {
   const [isExpanded, setIsExpanded] = useState(false)
   const scrollYRef = useRef(0)
   const { position, accuracy, start } = useLocationStore()
@@ -116,7 +124,11 @@ export default function MapCard({ height = 220, isSticky = false, title = 'Explo
         {/* Do NOT render in-page map or controls when expanded so Leaflet doesn't duplicate instances */}
         {!isExpanded ? (
           <>
-            <MapView />
+            <MapView
+              routeIdFilter={routeIdFilter}
+              allowTripHighlight={allowTripHighlight}
+              showUserBusLink={showUserBusLink}
+            />
 
             {/* Top-Right: Expand button */}
             <div className="absolute top-3 right-3 z-[400] flex items-center gap-1.5 pointer-events-auto">
@@ -173,7 +185,11 @@ export default function MapCard({ height = 220, isSticky = false, title = 'Explo
             }}
           >
             <div className="relative w-full h-full flex-1">
-              <MapView />
+              <MapView
+                routeIdFilter={routeIdFilter}
+                allowTripHighlight={allowTripHighlight}
+                showUserBusLink={showUserBusLink}
+              />
 
               {/* Top Controls Overlay */}
               <div

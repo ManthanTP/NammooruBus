@@ -81,7 +81,7 @@ Roles are stored in `profiles.role` (`passenger`, `driver`, `admin`). Every new 
 - **Route:** `/12345678/admin/login`
 - **Page:** `AdminLoginPage.jsx`
 - Hidden admin login on an obfuscated URL segment (change `12345678` to your own value)
-- Requires email + password + secondary access key (`VITE_ADMIN_SECRET_KEY`)
+- Requires email + password with Supabase Auth `role = 'admin'` verification
 - 3 wrong attempts → 60 second lockout
 - On success, redirects to `/12345678/admin/dashboard`
 - The obscure URL is only a convenience. Real protection is the `role = 'admin'` check and Row Level Security on every table
@@ -486,7 +486,7 @@ Uses `AdminLayout.jsx` for the sidebar, top bar (search, admin name, logout) and
 - No automatic backups on the free plan — keep `schema.sql`, `rls.sql`, `seed.sql` and CSV exports in the repo
 - The public OpenStreetMap tile server is for light use only — keep the tile URL in one env variable
 - Verify current limits on each provider's pricing page before final submission; free tiers change
-- Environment variables (`.env.example`): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_TILE_URL`, `VITE_TILE_ATTRIBUTION`, `VITE_DEFAULT_LAT`, `VITE_DEFAULT_LNG`, `VITE_APP_URL`, `VITE_ADMIN_SECRET_KEY`, `VITE_DEV_TOOLS`
+- Environment variables (`.env.example`): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_TILE_URL`, `VITE_TILE_ATTRIBUTION`, `VITE_DEFAULT_LAT`, `VITE_DEFAULT_LNG`, `VITE_APP_URL`, `VITE_DEV_TOOLS`
  
 ---
  

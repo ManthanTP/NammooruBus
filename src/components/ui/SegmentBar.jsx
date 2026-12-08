@@ -33,7 +33,7 @@ export default function SegmentBar({ legs = [], totalMinutes }) {
 
             {/* If transfer between legs */}
             {idx < legs.length - 1 && (
-              <div className="flex items-center gap-1 text-[10px] font-semibold text-warning shrink-0 px-1 bg-warning/10 rounded-pill">
+              <div className="flex items-center gap-1 text-[10px] font-semibold text-amber-text shrink-0 px-1.5 py-0.5 bg-amber-soft rounded-pill">
                 <span>6m transfer</span>
               </div>
             )}

@@ -2,10 +2,23 @@ import { useState, useEffect } from 'react'
 import { Link, useNavigate, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { motion, LayoutGroup } from 'framer-motion'
-import { User, LogOut, ArrowLeft, MessageSquare, HelpCircle, Shield, KeyRound, AlertCircle, CheckCircle2, Bus, Sun, Moon, Laptop, Vibrate, Sparkles, RefreshCw, FileText, ChevronDown, ChevronUp } from 'lucide-react'
+import {
+  LogOut,
+  ArrowLeft,
+  MessageSquare,
+  HelpCircle,
+  Bus,
+  Sun,
+  Moon,
+  Laptop,
+  Vibrate,
+  RefreshCw,
+  FileText,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { useAuthStore } from '@/store/authStore'
-import { useDataStore } from '@/store/dataStore'
 import { useThemeStore } from '@/store/themeStore'
 import { useToastStore, toast } from '@/components/ui/Toast'
 import LanguageToggle from '@/components/ui/LanguageToggle'
@@ -22,17 +35,11 @@ export default function ProfilePage() {
   const navigate = useNavigate()
   const location = useLocation()
   const isDriverRoute = location.pathname.startsWith('/driver')
-  const { user, profile, signOut, claimDriverRole } = useAuthStore()
+  const { user, profile, signOut } = useAuthStore()
   const isDriver = isDriverRoute || profile?.role === 'driver'
-  const { routes, initData } = useDataStore()
   const { theme, setTheme } = useThemeStore()
-  const { addToast } = useToastStore()
+  useToastStore()
 
-  const [driverKey, setDriverKey] = useState('')
-  const [busRegNo, setBusRegNo] = useState('')
-  const [selectedRouteId, setSelectedRouteId] = useState('')
-  const [claimLoading, setClaimLoading] = useState(false)
-  const [claimError, setClaimError] = useState(null)
   const [driverBus, setDriverBus] = useState(null)
   const [vibrationEnabled, setVibrationEnabled] = useState(() => appStorage.getItem('nb-vibration') !== 'false')
   const [updateChecking, setUpdateChecking] = useState(false)
@@ -72,10 +79,6 @@ export default function ProfilePage() {
   }, [])
 
   useEffect(() => {
-    initData()
-  }, [initData])
-
-  useEffect(() => {
     if (user && profile?.role === 'driver') {
       supabase
         .from('drivers')
@@ -88,17 +91,11 @@ export default function ProfilePage() {
     }
   }, [user, profile])
 
-  useEffect(() => {
-    if (routes && routes.length > 0 && !selectedRouteId) {
-      setSelectedRouteId(routes[0].id)
-    }
-  }, [routes, selectedRouteId])
-
   const handleLogout = async () => {
     appStorage.removeItem('nb-guest')
     await signOut()
     toast.info('toast.logged_out')
-    navigate(isNative() ? '/get-started' : (isDriverRoute ? '/login' : '/'))
+    navigate(isNative() ? '/get-started' : (isDriverRoute ? '/driver/signin' : '/'))
   }
 
   const handleResetApp = async () => {
@@ -147,47 +144,6 @@ export default function ProfilePage() {
     }
   }
 
-  const handleClaimDriver = async (e) => {
-    e.preventDefault()
-    if (!driverKey.trim()) {
-      setClaimError('Please enter driver secret key')
-      return
-    }
-    if (!busRegNo.trim()) {
-      setClaimError('Please enter bus registration number')
-      return
-    }
-
-    const submittedKey = driverKey
-    const submittedBus = busRegNo.trim().toUpperCase()
-    const submittedRoute = selectedRouteId
-    setDriverKey('')
-    setClaimLoading(true)
-    setClaimError(null)
-
-    const { status, error } = await claimDriverRole(submittedKey, submittedBus, submittedRoute)
-    setClaimLoading(false)
-
-    if (status === 'ok') {
-      toast.success('toast.driver_unlocked')
-      navigate('/driver')
-    } else if (status === 'invalid') {
-      setClaimError('Invalid driver key.')
-    } else if (status === 'locked') {
-      setClaimError('Too many wrong keys. Try again in 15 minutes.')
-    } else if (status === 'not_configured') {
-      setClaimError('Driver sign-up is not set up yet. Ask the admin.')
-    } else if (status === 'bus_taken') {
-      setClaimError('Bus is already assigned to another driver. Contact admin.')
-    } else if (status === 'bus_required') {
-      setClaimError('Please enter your bus registration number.')
-    } else {
-      setClaimError(error || 'Failed to verify driver key.')
-    }
-  }
-
-  const isPassenger = !profile?.role || profile.role === 'passenger'
-
   return (
     <div className="space-y-4 pb-8">
       {/* 1. Gradient Profile Header */}
@@ -223,7 +179,7 @@ export default function ProfilePage() {
               {profile?.full_name || (isDriverRoute || profile?.role === 'driver' ? 'NWKRTC Driver' : 'Nammooru Passenger')}
             </h2>
             <p className="text-xs truncate mt-0.5" style={{ color: 'rgba(255, 255, 255, 0.85)' }}>
-              {user?.email || 'user@example.com'}
+              {user?.email || 'Guest'}
             </p>
             <div className="mt-2 flex items-center gap-1.5 flex-wrap">
               {isDriverRoute || profile?.role === 'driver' ? (
@@ -253,13 +209,12 @@ export default function ProfilePage() {
         </div>
       </div>
 
-      {/* 2. Preferences & Appearance (Language & 3-way Theme) */}
+      {/* 2. Preferences & Appearance */}
       <div className="p-4 bg-surface rounded-[20px] border border-line shadow-soft space-y-3.5">
         <h3 className="text-xs font-bold uppercase tracking-wider text-muted font-heading">
           {t('settings.preferences') || 'Preferences & Appearance'}
         </h3>
 
-        {/* Language switch */}
         <div className="flex items-center justify-between pt-0.5">
           <span className="text-xs font-bold text-text">
             {t('common.switch_lang') || 'Language'}
@@ -269,7 +224,6 @@ export default function ProfilePage() {
 
         <div className="h-[1px] bg-line/60" />
 
-        {/* 4-way theme segmented control: Light, Dark, Blue, System */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <span className="text-xs font-bold text-text">
             {t('settings.theme') || 'Theme'}
@@ -288,8 +242,9 @@ export default function ProfilePage() {
                     key={key}
                     type="button"
                     onClick={() => setTheme(key)}
-                    className={`relative px-2.5 py-1.5 rounded-pill text-xs font-bold flex items-center gap-1.5 transition select-none cursor-pointer ${isActive ? 'on-brand font-extrabold shadow-soft' : 'text-muted hover:text-text'
-                      }`}
+                    className={`relative px-2.5 py-1.5 rounded-pill text-xs font-bold flex items-center gap-1.5 transition select-none cursor-pointer ${
+                      isActive ? 'on-brand font-extrabold shadow-soft' : 'text-muted hover:text-text'
+                    }`}
                     style={
                       isActive
                         ? { background: 'var(--gradient-brand)', color: 'var(--on-brand)' }
@@ -322,7 +277,6 @@ export default function ProfilePage() {
           </LayoutGroup>
         </div>
 
-        {/* Vibration switch */}
         <div className="h-[1px] bg-line/60" />
         <div className="flex items-center justify-between pt-0.5">
           <div className="flex items-center gap-2">
@@ -337,24 +291,26 @@ export default function ProfilePage() {
               appStorage.setItem('nb-vibration', next ? 'true' : 'false')
               if (next) hapticTick()
             }}
-            className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer ${vibrationEnabled ? 'bg-brand' : 'bg-line'
-              }`}
+            className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer ${
+              vibrationEnabled ? 'bg-brand' : 'bg-line'
+            }`}
             aria-label="Toggle haptic vibration"
           >
             <div
-              className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${vibrationEnabled ? 'translate-x-5' : 'translate-x-0'
-                }`}
+              className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${
+                vibrationEnabled ? 'translate-x-5' : 'translate-x-0'
+              }`}
             />
           </button>
         </div>
       </div>
 
-      {/* 3. Driver Vehicle & Shift Status if already a driver */}
+      {/* 3. Driver Vehicle & Shift Status ONLY for verified drivers */}
       {(profile?.role === 'driver' || isDriverRoute) && (
         <div className="p-4 bg-surface rounded-[20px] border border-line shadow-soft flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-amber-100 text-navy-900 flex items-center justify-center">
-              <Bus className="w-5 h-5 text-amber-600" />
+            <div className="w-10 h-10 rounded-full bg-sky-100 dark:bg-surface-2 text-cobalt-500 flex items-center justify-center">
+              <Bus className="w-5 h-5" />
             </div>
             <div>
               <h3 className="font-heading font-bold text-sm text-text">
@@ -365,74 +321,9 @@ export default function ProfilePage() {
               </p>
             </div>
           </div>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => navigate('/driver')}
-          >
+          <Button variant="primary" size="sm" onClick={() => navigate('/driver')}>
             {isDriverRoute ? 'Trip' : 'Open'} &rarr;
           </Button>
-        </div>
-      )}
-
-      {/* 3. Become a Driver Card (for passengers only) */}
-      {isPassenger && !isDriverRoute && (
-        <div className="p-5 bg-surface rounded-[20px] border border-line shadow-soft space-y-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-sky-100 dark:bg-surface-2 text-cobalt-500 flex items-center justify-center">
-              <KeyRound className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="font-heading font-bold text-sm text-text">
-                Are you a NWKRTC Driver?
-              </h3>
-              <p className="text-xs text-muted">Claim driver role with your depot secret key</p>
-            </div>
-          </div>
-
-          {claimError && (
-            <div className="p-3 bg-danger/10 border border-danger/30 rounded-[12px] text-xs text-danger font-semibold flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{claimError}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleClaimDriver} className="space-y-2.5 pt-1">
-            <input
-              type="password"
-              value={driverKey}
-              onChange={(e) => setDriverKey(e.target.value)}
-              placeholder="Enter driver secret key"
-              className="w-full h-11 px-3.5 bg-surface-2 border border-line rounded-[12px] text-xs font-mono text-text focus:outline-none focus:border-brand"
-            />
-            <input
-              type="text"
-              value={busRegNo}
-              onChange={(e) => setBusRegNo(e.target.value.toUpperCase())}
-              placeholder="Bus Registration Number (e.g. KA25 F 1234)"
-              className="w-full h-11 px-3.5 bg-surface-2 border border-line rounded-[12px] text-xs font-mono font-bold text-text uppercase focus:outline-none focus:border-brand"
-            />
-            <select
-              value={selectedRouteId}
-              onChange={(e) => setSelectedRouteId(e.target.value)}
-              className="w-full h-11 px-3 bg-surface-2 border border-line rounded-[12px] text-xs font-bold text-text focus:outline-none focus:border-brand"
-            >
-              {routes.map((r) => (
-                <option key={r.id} value={r.id}>
-                  Route {r.code} - {r.name_en}
-                </option>
-              ))}
-            </select>
-            <Button
-              type="submit"
-              variant="secondary"
-              size="sm"
-              loading={claimLoading}
-              className="w-full font-bold"
-            >
-              Verify & Claim Role
-            </Button>
-          </form>
         </div>
       )}
 
@@ -440,33 +331,24 @@ export default function ProfilePage() {
       <div className="bg-surface rounded-[20px] border border-line shadow-soft divide-y divide-line overflow-hidden">
         {isDriverRoute ? (
           <>
-            <Link
-              to="/driver/bus"
-              className="p-4 flex items-center justify-between hover:bg-surface-2 transition"
-            >
+            <Link to="/driver/bus" className="p-4 flex items-center justify-between hover:bg-surface-2 transition">
               <div className="flex items-center gap-3">
                 <Bus className="w-4 h-4 text-cobalt-500" />
-                <span className="text-xs font-bold text-text">Assigned Bus & Route</span>
+                <span className="text-xs font-bold text-text">Assigned Bus &amp; Route</span>
               </div>
               <span className="text-xs text-muted">&rarr;</span>
             </Link>
 
-            <Link
-              to="/driver/history"
-              className="p-4 flex items-center justify-between hover:bg-surface-2 transition"
-            >
+            <Link to="/driver/history" className="p-4 flex items-center justify-between hover:bg-surface-2 transition">
               <div className="flex items-center gap-3">
-                <KeyRound className="w-4 h-4 text-cobalt-500" />
-                <span className="text-xs font-bold text-text">Shift Reports & History</span>
+                <FileText className="w-4 h-4 text-cobalt-500" />
+                <span className="text-xs font-bold text-text">Shift Reports &amp; History</span>
               </div>
               <span className="text-xs text-muted">&rarr;</span>
             </Link>
           </>
         ) : (
-          <Link
-            to="/complaints"
-            className="p-4 flex items-center justify-between hover:bg-surface-2 transition"
-          >
+          <Link to="/complaints" className="p-4 flex items-center justify-between hover:bg-surface-2 transition">
             <div className="flex items-center gap-3">
               <MessageSquare className="w-4 h-4 text-cobalt-500" />
               <span className="text-xs font-bold text-text">{t('nav.complaints') || 'Feedback & Complaints'}</span>
@@ -498,7 +380,7 @@ export default function ProfilePage() {
               v{appInfo.version} (Build {appInfo.build})
             </span>
           ) : (
-            <span className="text-[11px] font-semibold text-emerald-500 bg-emerald-500/10 px-2 py-0.5 rounded-pill border border-emerald-500/20">
+            <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-pill border border-emerald-500/20">
               Website, always up to date
             </span>
           )}
@@ -518,7 +400,6 @@ export default function ProfilePage() {
                 <span>Check for updates</span>
               </Button>
 
-              {/* Expandable Update Diagnostics */}
               <div className="border border-line rounded-[14px] bg-surface-2 overflow-hidden text-xs">
                 <button
                   type="button"
@@ -526,11 +407,7 @@ export default function ProfilePage() {
                   className="w-full px-3 py-2 flex items-center justify-between font-semibold text-text text-left hover:bg-line/40 transition cursor-pointer"
                 >
                   <span className="text-[11px] text-muted font-heading">Update diagnostics</span>
-                  {showDiagnostics ? (
-                    <ChevronUp className="w-3.5 h-3.5 text-muted" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5 text-muted" />
-                  )}
+                  {showDiagnostics ? <ChevronUp className="w-3.5 h-3.5 text-muted" /> : <ChevronDown className="w-3.5 h-3.5 text-muted" />}
                 </button>
 
                 {showDiagnostics && (
@@ -551,13 +428,7 @@ export default function ProfilePage() {
                     </div>
                     <div className="flex justify-between items-center">
                       <span className="text-muted">Decision:</span>
-                      <span className={`font-bold ${
-                        diagnostics.decision === 'required update' ? 'text-danger' :
-                        diagnostics.decision === 'optional update' ? 'text-amber-500' :
-                        diagnostics.decision === 'up to date' ? 'text-emerald-500' : 'text-text'
-                      }`}>
-                        {diagnostics.decision}
-                      </span>
+                      <span className="font-bold text-text">{diagnostics.decision}</span>
                     </div>
                     <div className="pt-1.5">
                       <Button
@@ -594,15 +465,26 @@ export default function ProfilePage() {
       </div>
 
       {/* 5. Logout Button */}
-      <Button
-        variant="danger"
-        size="md"
-        onClick={handleLogout}
-        className="w-full h-12 text-sm font-bold font-heading shadow-soft"
-      >
-        <LogOut className="w-4 h-4 mr-1" />
-        <span>{t('auth.logout') || 'Log out'}</span>
-      </Button>
+      {user ? (
+        <Button
+          variant="danger"
+          size="md"
+          onClick={handleLogout}
+          className="w-full h-12 text-sm font-bold font-heading shadow-soft"
+        >
+          <LogOut className="w-4 h-4 mr-1" />
+          <span>{t('auth.logout') || 'Log out'}</span>
+        </Button>
+      ) : (
+        <Button
+          variant="primary"
+          size="md"
+          onClick={() => navigate('/login')}
+          className="w-full h-12 text-sm font-bold font-heading shadow-soft"
+        >
+          <span>{t('auth.sign_in') || 'Sign in'}</span>
+        </Button>
+      )}
 
       {/* 6. Reset App & Restart Onboarding */}
       <button
@@ -610,15 +492,11 @@ export default function ProfilePage() {
         onClick={handleResetApp}
         className="w-full py-2.5 text-xs text-muted hover:text-danger text-center transition font-semibold cursor-pointer -mt-2"
       >
-        Reset App & Restart Setup
+        Reset App &amp; Restart Setup
       </button>
 
       {/* Update Available Modal */}
-      <UpdateModal
-        isOpen={showUpdateModal}
-        updateInfo={updateInfo}
-        onClose={() => setShowUpdateModal(false)}
-      />
+      <UpdateModal isOpen={showUpdateModal} updateInfo={updateInfo} onClose={() => setShowUpdateModal(false)} />
     </div>
   )
 }

@@ -1,17 +1,32 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
-import { MapContainer, TileLayer, Polyline, Marker, Circle, useMap } from 'react-leaflet'
+import { MapContainer, TileLayer, Polyline, Marker, Circle, useMap, useMapEvents } from 'react-leaflet'
 import L from 'leaflet'
+import { useTranslation } from 'react-i18next'
+import { Eye, EyeOff, X } from 'lucide-react'
 import { useMapStore } from '@/store/mapStore'
 import { useLiveStore } from '@/store/liveStore'
 import { useLocationStore } from '@/store/locationStore'
+import { useDataStore } from '@/store/dataStore'
 import { useThemeStore } from '@/store/themeStore'
 import { TILE_PROVIDERS, DEFAULT_PROVIDER } from '@/lib/mapConfig'
+import { normalizePolylineCoords, splitPolylineAtPoint } from '@/lib/geo'
+import { calculateBusEta } from '@/lib/eta'
+import { fetchDrivingRoute } from '@/lib/roadRouting'
+import { localName } from '@/lib/formatters'
 import BusMarker from './BusMarker'
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
 
 // Helper to create clean custom HTML markers with SVG per Section 5 Design Language
 function createMarkerIcon(type, label = '', isDark = false) {
+  const safeLabel = escapeHtml(label)
   const configs = {
-    // User location: cobalt dot with white border, soft pulsing ring, accuracy circle, label "You"
     user: {
       html: `
         <div style="position:relative;display:flex;flex-direction:column;align-items:center;">
@@ -28,7 +43,6 @@ function createMarkerIcon(type, label = '', isDark = false) {
       iconSize: [30, 40],
       iconAnchor: [15, 12],
     },
-    // Pin A = cobalt pin SVG with soft drop shadow
     pinA: {
       html: `
         <div style="position:relative;display:flex;flex-direction:column;align-items:center;filter:drop-shadow(0 3px 6px rgba(0,32,165,0.35));">
@@ -43,7 +57,6 @@ function createMarkerIcon(type, label = '', isDark = false) {
       iconSize: [28, 36],
       iconAnchor: [14, 36],
     },
-    // Pin B = amber pin SVG with soft drop shadow (from logo)
     pinB: {
       html: `
         <div style="position:relative;display:flex;flex-direction:column;align-items:center;filter:drop-shadow(0 3px 6px rgba(0,19,110,0.35));">
@@ -58,7 +71,6 @@ function createMarkerIcon(type, label = '', isDark = false) {
       iconSize: [28, 36],
       iconAnchor: [14, 36],
     },
-    // Transfer = white circle with swap icon on cobalt
     transfer: {
       html: `
         <div style="width:24px;height:24px;border-radius:50%;background:#0040FF;border:2.5px solid #FFFFFF;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,32,165,0.4);color:#FFFFFF;">
@@ -71,14 +83,26 @@ function createMarkerIcon(type, label = '', isDark = false) {
       iconSize: [24, 24],
       iconAnchor: [12, 12],
     },
-    // Regular Stop = white circle with 3px cobalt ring
     stop: {
       html: `<div style="width:13px;height:13px;border-radius:50%;background:#FFFFFF;border:3px solid ${isDark ? '#4C7DFF' : '#0040FF'};box-shadow:0 1px 4px rgba(5,15,69,0.25);"></div>`,
       className: 'stop-marker',
       iconSize: [13, 13],
       iconAnchor: [6.5, 6.5],
     },
-    // Terminal Stop = amber pin
+    nextStop: {
+      html: `
+        <div style="position:relative;display:flex;flex-direction:column;align-items:center;">
+          <div style="position:relative;width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
+            <span style="position:absolute;inset:-4px;border-radius:50%;background:#FFB400;opacity:0.35;"></span>
+            <div style="width:18px;height:18px;border-radius:50%;background:#FFB400;border:3px solid #00136E;box-shadow:0 2px 8px rgba(0,19,110,0.4);z-index:2;"></div>
+          </div>
+          ${safeLabel ? `<span style="margin-top:2px;background:#00136E;color:#FFB400;font-size:10px;font-weight:800;padding:1.5px 7px;border-radius:9999px;border:1.5px solid #FFB400;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.35);line-height:1.25;">${safeLabel}</span>` : ''}
+        </div>
+      `,
+      className: 'next-stop-marker',
+      iconSize: [120, 42],
+      iconAnchor: [60, 11],
+    },
     terminalStop: {
       html: `
         <div style="filter:drop-shadow(0 2px 4px rgba(0,0,0,0.3));">
@@ -92,11 +116,10 @@ function createMarkerIcon(type, label = '', isDark = false) {
       iconSize: [22, 28],
       iconAnchor: [11, 28],
     },
-    // Walking leg midpoint badge chip: "N min walk"
     walkBadge: {
       html: `
         <div style="background:${isDark ? '#0B1450' : '#00136E'};color:#FFFFFF;font-size:10px;font-weight:700;padding:2px 8px;border-radius:9999px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.4);border:1.5px solid ${isDark ? '#4C7DFF' : '#FFFFFF'};display:inline-flex;align-items:center;gap:3px;pointer-events:none;">
-          <span>${label || 'Walk'}</span>
+          <span>${safeLabel || 'Walk'}</span>
         </div>
       `,
       className: 'walk-midpoint-badge',
@@ -114,9 +137,15 @@ function createMarkerIcon(type, label = '', isDark = false) {
   })
 }
 
-function MapController() {
+function MapController({ onEmptyMapClick }) {
   const map = useMap()
   const { bounds, center, zoom } = useMapStore()
+
+  useMapEvents({
+    click: () => {
+      if (onEmptyMapClick) onEmptyMapClick()
+    },
+  })
 
   useEffect(() => {
     if (bounds && Array.isArray(bounds) && bounds.length >= 2) {
@@ -213,13 +242,29 @@ function TileLayerWithFallback() {
   )
 }
 
-export default function MapView({ showUserBusLink = true }) {
-  const { polyline, routeColor, isApproximateRoute, journeyLegs, markers, circle } = useMapStore()
-  const { trips, selectedTripId, setSelectedTripId } = useLiveStore()
+export default function MapView({ showUserBusLink = true, allowTripHighlight = true, routeIdFilter = null }) {
+  const { t, i18n } = useTranslation()
+  const {
+    polyline,
+    routeColor,
+    isApproximateRoute,
+    journeyLegs,
+    markers,
+    circle,
+    showCoveredPath,
+    toggleCoveredPath,
+    fitBounds,
+  } = useMapStore()
+  const { trips, selectedTripId, setSelectedTripId, positionsByTrip, speedsByTrip } = useLiveStore()
+  const { routes, routeStops, stops } = useDataStore()
   const { position: userPos, accuracy } = useLocationStore()
   const { resolvedTheme } = useThemeStore()
   const isDarkOrBlue = resolvedTheme === 'dark' || resolvedTheme === 'blue'
   const isDark = resolvedTheme === 'dark'
+
+  const lastMarkerTapRef = useRef(0)
+  const lastFittedTripRef = useRef(null)
+  const [osrmHighlightCache, setOsrmHighlightCache] = useState({})
 
   const parsedLat = parseFloat(import.meta.env.VITE_DEFAULT_LAT)
   const parsedLng = parseFloat(import.meta.env.VITE_DEFAULT_LNG)
@@ -230,15 +275,143 @@ export default function MapView({ showUserBusLink = true }) {
   const activeRouteColor = isDarkOrBlue ? '#4C7DFF' : (routeColor || '#0040FF')
   const walkLegColor = isDarkOrBlue ? '#FFFFFF' : '#00136E'
 
-  // Find selected bus if active
-  const selectedTrip = trips.find((t) => t.id === selectedTripId)
+  const visibleTrips = useMemo(() => {
+    const valid = trips.filter(
+      (t) =>
+        t?.position &&
+        Number.isFinite(Number(t.position.lat)) &&
+        Number.isFinite(Number(t.position.lng))
+    )
+    if (routeIdFilter) {
+      return valid.filter((t) => t.route_id === routeIdFilter)
+    }
+    return valid
+  }, [trips, routeIdFilter])
+
+  const selectedTrip = useMemo(() => {
+    if (!allowTripHighlight || !selectedTripId) return null
+    return visibleTrips.find((t) => t.id === selectedTripId) || null
+  }, [allowTripHighlight, selectedTripId, visibleTrips])
+
   const selectedBusPos =
-    selectedTrip?.position?.lat &&
-      selectedTrip?.position?.lng &&
-      !Number.isNaN(Number(selectedTrip.position.lat)) &&
-      !Number.isNaN(Number(selectedTrip.position.lng))
+    selectedTrip?.position?.lat != null &&
+    selectedTrip?.position?.lng != null &&
+    Number.isFinite(Number(selectedTrip.position.lat)) &&
+    Number.isFinite(Number(selectedTrip.position.lng))
       ? { lat: Number(selectedTrip.position.lat), lng: Number(selectedTrip.position.lng) }
       : null
+
+  // Compute highlighted route split (covered vs remaining) + stops + next stop
+  const highlightData = useMemo(() => {
+    if (!selectedTrip || !selectedBusPos) return null
+
+    const routeObj =
+      routes.find((r) => r.id === selectedTrip.route_id) ||
+      selectedTrip.route ||
+      null
+
+    const rStops = routeStops
+      .filter((rs) => rs.route_id === selectedTrip.route_id)
+      .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
+      .map((rs) => ({
+        ...rs,
+        stop: stops.find((s) => s.id === rs.stop_id) || null,
+      }))
+      .filter((rs) => rs.stop && Number.isFinite(Number(rs.stop.lat)) && Number.isFinite(Number(rs.stop.lng)))
+
+    const savedCoords = normalizePolylineCoords(routeObj?.geometry)
+    const cachedCoords = normalizePolylineCoords(osrmHighlightCache[selectedTrip.route_id])
+    const stopCoords = rStops.map((rs) => [Number(rs.stop.lat), Number(rs.stop.lng)])
+
+    const activeGeom =
+      savedCoords.length >= 2
+        ? savedCoords
+        : cachedCoords.length >= 2
+          ? cachedCoords
+          : stopCoords
+
+    const isApprox = savedCoords.length < 2 && cachedCoords.length < 2
+
+    if (activeGeom.length < 2) return null
+
+    const split = splitPolylineAtPoint(activeGeom, selectedBusPos, selectedTrip.direction || 0)
+
+    const etaInfo = calculateBusEta({
+      busPosition: selectedTrip.position,
+      routeStops: rStops,
+      direction: selectedTrip.direction || 0,
+      positionHistory: positionsByTrip[selectedTrip.id] || [],
+      speedHistory: speedsByTrip[selectedTrip.id] || [],
+      routeGeometry: activeGeom,
+      status: selectedTrip.status,
+    })
+
+    const nextStopId = etaInfo?.nextStop?.stop?.id || etaInfo?.nextStop?.stop_id || null
+
+    return {
+      routeObj,
+      fullCoords: activeGeom,
+      coveredPath: split.coveredPath,
+      remainingPath: split.remainingPath,
+      stops: rStops,
+      nextStopId,
+      isApproximate: isApprox,
+      color: routeObj?.color || '#0040FF',
+    }
+  }, [selectedTrip, selectedBusPos, routes, routeStops, stops, osrmHighlightCache, positionsByTrip, speedsByTrip])
+
+  // Fetch OSRM driving route fallback ONLY if route.geometry isn't cached in DB
+  useEffect(() => {
+    if (!selectedTrip?.route_id || !highlightData?.isApproximate) return
+    if (osrmHighlightCache[selectedTrip.route_id]) return
+    if (!highlightData.stops || highlightData.stops.length < 2) return
+
+    let cancelled = false
+    const waypoints = highlightData.stops.map((rs) => ({
+      lat: Number(rs.stop.lat),
+      lng: Number(rs.stop.lng),
+    }))
+    fetchDrivingRoute(waypoints).then((res) => {
+      if (!cancelled && res?.polyline?.length >= 2 && !res.isApproximate) {
+        setOsrmHighlightCache((prev) => ({
+          ...prev,
+          [selectedTrip.route_id]: res.polyline,
+        }))
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedTrip?.route_id, highlightData?.isApproximate, highlightData?.stops, osrmHighlightCache])
+
+  // Fit bounds ONCE when a new bus highlight is selected (not on every live GPS tick!)
+  useEffect(() => {
+    if (!selectedTripId) {
+      lastFittedTripRef.current = null
+      return
+    }
+    if (
+      highlightData?.fullCoords?.length >= 2 &&
+      lastFittedTripRef.current !== selectedTripId
+    ) {
+      lastFittedTripRef.current = selectedTripId
+      if (typeof fitBounds === 'function') {
+        fitBounds(highlightData.fullCoords)
+      }
+    }
+  }, [selectedTripId, highlightData?.fullCoords, fitBounds])
+
+  const handleEmptyMapClick = () => {
+    if (Date.now() - lastMarkerTapRef.current < 200) return
+    if (allowTripHighlight && selectedTripId) {
+      setSelectedTripId(null)
+    }
+  }
+
+  const handleBusMarkerClick = (trip) => {
+    lastMarkerTapRef.current = Date.now()
+    setSelectedTripId(trip.id)
+  }
 
   const isValidUserPos =
     userPos &&
@@ -252,10 +425,10 @@ export default function MapView({ showUserBusLink = true }) {
 
   // Calculate nearest bus to user
   let nearestTripId = null
-  if (isValidUserPos && trips.length > 0) {
+  if (isValidUserPos && visibleTrips.length > 0) {
     let minDist = Infinity
-    for (const t of trips) {
-      if (t?.position?.lat && t?.position?.lng) {
+    for (const t of visibleTrips) {
+      if (t?.position?.lat != null && t?.position?.lng != null) {
         const d = Math.hypot(Number(t.position.lat) - uLat, Number(t.position.lng) - uLng)
         if (d < minDist) {
           minDist = d
@@ -265,7 +438,9 @@ export default function MapView({ showUserBusLink = true }) {
     }
   }
 
-  const hasAnyApproximate = isApproximateRoute || (journeyLegs && journeyLegs.some((l) => l.isApproximate))
+  const hasAnyApproximate =
+    (!highlightData && (isApproximateRoute || (journeyLegs && journeyLegs.some((l) => l.isApproximate)))) ||
+    Boolean(highlightData?.isApproximate)
 
   return (
     <div className="absolute inset-0 w-full h-full z-0 overflow-hidden">
@@ -279,11 +454,83 @@ export default function MapView({ showUserBusLink = true }) {
         fadeAnimation={true}
       >
         <TileLayerWithFallback />
-        <MapController />
+        <MapController onEmptyMapClick={handleEmptyMapClick} />
 
-        {/* 1. Single Route Polyline (Route detail / selected route) */}
-        {/* Signature road styling: casing (white on light / navy on dark), brand line weight 6, thin white dashed centre line on top */}
-        {polyline && polyline.length > 1 && (
+        {/* Highlighted Live Bus Route Split (Covered behind vs Remaining ahead) */}
+        {highlightData && (
+          <>
+            {/* Covered part behind the bus (grey @ 25% opacity, default OFF) */}
+            {showCoveredPath && highlightData.coveredPath.length > 1 && (
+              <Polyline
+                positions={highlightData.coveredPath}
+                pathOptions={{
+                  color: '#94A3B8',
+                  weight: 5,
+                  opacity: 0.25,
+                  lineCap: 'round',
+                  lineJoin: 'round',
+                }}
+              />
+            )}
+
+            {/* Remaining part ahead of the bus (bold solid brand blue + amber dash accent) */}
+            {highlightData.remainingPath.length > 1 && (
+              <>
+                <Polyline
+                  positions={highlightData.remainingPath}
+                  pathOptions={{
+                    color: casingColor,
+                    weight: 10,
+                    opacity: 0.95,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                  }}
+                />
+                <Polyline
+                  positions={highlightData.remainingPath}
+                  pathOptions={{
+                    color: isDarkOrBlue ? '#4C7DFF' : '#0040FF',
+                    weight: 6.5,
+                    opacity: 1,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                  }}
+                />
+                <Polyline
+                  positions={highlightData.remainingPath}
+                  pathOptions={{
+                    color: '#FFB400',
+                    weight: 2,
+                    dashArray: '6, 10',
+                    opacity: 0.95,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                  }}
+                />
+              </>
+            )}
+
+            {/* Route Stops along highlighted line (next stop gets larger marker + label) */}
+            {highlightData.stops.map((rs, idx) => {
+              const isNext = rs.stop.id === highlightData.nextStopId
+              const isFirst = idx === 0
+              const isLast = idx === highlightData.stops.length - 1
+              const iconType = isNext ? 'nextStop' : isFirst ? 'pinA' : isLast ? 'pinB' : 'stop'
+              const stopLabel = isNext ? localName(rs.stop, i18n.language) : rs.stop.name_en
+              return (
+                <Marker
+                  key={`hl-stop-${rs.stop.id}`}
+                  position={[Number(rs.stop.lat), Number(rs.stop.lng)]}
+                  icon={createMarkerIcon(iconType, stopLabel, isDark)}
+                  zIndexOffset={isNext ? 550 : 320}
+                />
+              )
+            })}
+          </>
+        )}
+
+        {/* 1. Single Route Polyline (when no live bus highlight overrides it) */}
+        {!highlightData && polyline && polyline.length > 1 && (
           isApproximateRoute ? (
             <Polyline
               positions={polyline}
@@ -296,7 +543,6 @@ export default function MapView({ showUserBusLink = true }) {
             />
           ) : (
             <>
-              {/* Outer Casing (White in light mode, #050B2E in dark mode) */}
               <Polyline
                 positions={polyline}
                 pathOptions={{
@@ -307,7 +553,6 @@ export default function MapView({ showUserBusLink = true }) {
                   lineJoin: 'round',
                 }}
               />
-              {/* Main Road Line */}
               <Polyline
                 positions={polyline}
                 pathOptions={{
@@ -318,7 +563,6 @@ export default function MapView({ showUserBusLink = true }) {
                   lineJoin: 'round',
                 }}
               />
-              {/* Thin White Dashed Centre Line (like the road in the logo) */}
               <Polyline
                 positions={polyline}
                 pathOptions={{
@@ -342,7 +586,6 @@ export default function MapView({ showUserBusLink = true }) {
             if (leg.type === 'walk') {
               return (
                 <div key={`walk-${lIdx}`}>
-                  {/* Walking leg: DOTTED line, weight 4, round caps */}
                   <Polyline
                     positions={leg.polyline}
                     pathOptions={{
@@ -353,7 +596,6 @@ export default function MapView({ showUserBusLink = true }) {
                       opacity: 0.9,
                     }}
                   />
-                  {/* Walk badge at midpoint: "N min walk" */}
                   {leg.midpoint && (
                     <Marker
                       position={leg.midpoint}
@@ -365,7 +607,6 @@ export default function MapView({ showUserBusLink = true }) {
               )
             }
 
-            // Bus leg: road ribbon with casing + dashed centre line
             return leg.isApproximate ? (
               <Polyline
                 key={`bus-${lIdx}`}
@@ -435,7 +676,7 @@ export default function MapView({ showUserBusLink = true }) {
             />
           )}
 
-        {/* User Location Pulsing Dot + Accuracy Circle (Cobalt at 12%) */}
+        {/* User Location Pulsing Dot + Accuracy Circle */}
         {isValidUserPos && (
           <>
             <Circle
@@ -473,54 +714,84 @@ export default function MapView({ showUserBusLink = true }) {
           />
         )}
 
-        {/* Custom Stop Markers */}
-        {markers
-          .filter(
-            (m) =>
-              m &&
-              !Number.isNaN(Number(m.lat)) &&
-              !Number.isNaN(Number(m.lng)) &&
-              Number.isFinite(Number(m.lat)) &&
-              Number.isFinite(Number(m.lng))
-          )
-          .map((m, idx) => (
-            <Marker
-              key={m.id || idx}
-              position={[Number(m.lat), Number(m.lng)]}
-              icon={createMarkerIcon(m.type || 'stop', m.label, isDark)}
-              zIndexOffset={300}
-            />
-          ))}
+        {/* Custom Stop Markers (hidden when replaced by highlighted bus stops) */}
+        {!highlightData &&
+          markers
+            .filter(
+              (m) =>
+                m &&
+                !Number.isNaN(Number(m.lat)) &&
+                !Number.isNaN(Number(m.lng)) &&
+                Number.isFinite(Number(m.lat)) &&
+                Number.isFinite(Number(m.lng))
+            )
+            .map((m, idx) => (
+              <Marker
+                key={m.id || idx}
+                position={[Number(m.lat), Number(m.lng)]}
+                icon={createMarkerIcon(m.type || 'stop', m.label, isDark)}
+                zIndexOffset={300}
+              />
+            ))}
 
-        {/* Live Buses (Rendered on top with highest z-index) */}
-        {trips
-          .filter(
-            (t) =>
-              t?.position &&
-              !Number.isNaN(Number(t.position.lat)) &&
-              !Number.isNaN(Number(t.position.lng)) &&
-              Number.isFinite(Number(t.position.lat)) &&
-              Number.isFinite(Number(t.position.lng))
-          )
-          .map((trip) => (
-            <BusMarker
-              key={trip.id}
-              trip={trip}
-              isSelected={selectedTripId === trip.id}
-              isNearest={trip.id === nearestTripId}
-              onClick={() => setSelectedTripId(trip.id)}
-            />
-          ))}
+        {/* Live Buses */}
+        {visibleTrips.map((trip) => (
+          <BusMarker
+            key={trip.id}
+            trip={trip}
+            isSelected={selectedTripId === trip.id}
+            isNearest={trip.id === nearestTripId}
+            isDimmed={Boolean(allowTripHighlight && selectedTripId && selectedTripId !== trip.id)}
+            onClick={handleBusMarkerClick}
+          />
+        ))}
       </MapContainer>
 
       {/* Soft overlay on basemap (only in light mode) */}
       {!isDarkOrBlue && <div className="absolute inset-0 bg-white/5 pointer-events-none z-[400]" />}
 
+      {/* Highlighted Route Controls (Show covered path toggle + Close highlight) */}
+      {highlightData && (
+        <div
+          className="absolute top-3 left-3 z-[450] flex items-center gap-1.5 pointer-events-auto"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              toggleCoveredPath()
+            }}
+            className={`px-2.5 py-1.5 rounded-pill border text-[11px] font-bold shadow-soft flex items-center gap-1.5 transition cursor-pointer ${
+              showCoveredPath
+                ? 'bg-cobalt-500 text-white border-cobalt-500'
+                : 'bg-surface/95 text-text border-line hover:border-brand'
+            }`}
+          >
+            {showCoveredPath ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 text-muted" />}
+            <span>{t('live.show_covered_path', 'Show covered path')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              setSelectedTripId(null)
+            }}
+            aria-label={t('live.clear_highlight', 'Clear route highlight')}
+            title={t('live.clear_highlight', 'Clear route highlight')}
+            className="w-7 h-7 rounded-full bg-surface/95 border border-line text-text hover:text-danger shadow-soft flex items-center justify-center transition cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Approximate Path Chip */}
       {hasAnyApproximate && (
         <div className="absolute bottom-2 left-2 z-[450] bg-surface/95 backdrop-blur-md px-3 py-1 rounded-pill border border-line text-[10px] font-bold text-muted shadow-xs pointer-events-none flex items-center gap-1.5">
           <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-          <span>Approximate path</span>
+          <span>{t('live.approximate_path', 'Approximate path')}</span>
         </div>
       )}
     </div>

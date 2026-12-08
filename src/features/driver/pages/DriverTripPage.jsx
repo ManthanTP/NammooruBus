@@ -1,14 +1,19 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { AlertTriangle, CheckCircle2, ShieldAlert, Power, Users, Navigation } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { AlertTriangle, CheckCircle2, ShieldAlert, Power, Users, X } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { useDataStore } from '@/store/dataStore'
 import { startTracking, stopTracking } from '@/lib/tracker'
 import { calculateBusEta } from '@/lib/eta'
+import { haversine } from '@/lib/geo'
+import { localName } from '@/lib/formatters'
+import { toast } from '@/components/ui/Toast'
 import RouteBadge from '@/components/ui/RouteBadge'
 import LiveDot from '@/components/ui/LiveDot'
 
 export default function DriverTripPage() {
+  const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const location = useLocation()
   const { routeStops, stops } = useDataStore()
@@ -18,11 +23,22 @@ export default function DriverTripPage() {
   const [currentStatus, setCurrentStatus] = useState('active') // 'active' | 'delayed' | 'breakdown'
   const [crowdLevel, setCrowdLevel] = useState('empty') // 'empty' | 'moderate' | 'full'
   const [gpsData, setGpsData] = useState(null)
+  const [distanceKm, setDistanceKm] = useState(0)
   const [networkStatus, setNetworkStatus] = useState('online')
   const [lastSyncTime, setLastSyncTime] = useState(Date.now())
   const [showEndConfirm, setShowEndConfirm] = useState(false)
   const [isEnding, setIsEnding] = useState(false)
   const [wakeLockWarning, setWakeLockWarning] = useState(false)
+
+  // Delay / Breakdown Event Modal State
+  const [eventModal, setEventModal] = useState({ open: false, type: 'delayed' })
+  const [delayReason, setDelayReason] = useState('')
+  const [delayMinutes, setDelayMinutes] = useState('')
+  const [breakdownNote, setBreakdownNote] = useState('')
+  const [eventSaving, setEventSaving] = useState(false)
+
+  const lastCoordsRef = useRef(null)
+  const distanceKmRef = useRef(0)
 
   // Load trip from database if navigated directly
   useEffect(() => {
@@ -30,7 +46,7 @@ export default function DriverTripPage() {
       const loadActive = async () => {
         const { data: { user } } = await supabase.auth.getUser()
         if (!user) {
-          navigate('/login')
+          navigate('/driver/signin')
           return
         }
         const { data: dRow } = await supabase
@@ -51,8 +67,11 @@ export default function DriverTripPage() {
 
           if (tRow) {
             setTrip(tRow)
-            setCurrentStatus(tRow.status)
+            setCurrentStatus(tRow.status || 'active')
             if (tRow.crowd_level) setCrowdLevel(tRow.crowd_level)
+            const initialDist = Number(tRow.distance_km) || 0
+            setDistanceKm(initialDist)
+            distanceKmRef.current = initialDist
           } else {
             navigate('/driver')
           }
@@ -61,8 +80,12 @@ export default function DriverTripPage() {
         }
       }
       loadActive()
-    } else if (trip.crowd_level) {
-      setCrowdLevel(trip.crowd_level)
+    } else {
+      if (trip.crowd_level) setCrowdLevel(trip.crowd_level)
+      if (trip.status) setCurrentStatus(trip.status)
+      const initialDist = Number(trip.distance_km) || 0
+      setDistanceKm(initialDist)
+      distanceKmRef.current = initialDist
     }
   }, [trip, navigate])
 
@@ -87,17 +110,35 @@ export default function DriverTripPage() {
     return () => document.removeEventListener('visibilitychange', handleVisibility)
   }, [])
 
-  // Start GPS Tracker
+  // Start GPS Tracker & accumulate traveled distance
   useEffect(() => {
     if (!trip?.id) return
 
     startTracking({
       tripId: trip.id,
       onUpdate: (pos) => {
+        const lat = Number(pos.coords.latitude)
+        const lng = Number(pos.coords.longitude)
+        const rawSpeed = pos.coords.speed != null && Number.isFinite(Number(pos.coords.speed))
+          ? Math.round(Number(pos.coords.speed) * 3.6)
+          : null
+
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          if (lastCoordsRef.current) {
+            const deltaKm = haversine(lastCoordsRef.current.lat, lastCoordsRef.current.lng, lat, lng)
+            // Only count meaningful movement (>= 5m and <= 2km single jump)
+            if (deltaKm >= 0.005 && deltaKm <= 2.0) {
+              distanceKmRef.current = Math.round((distanceKmRef.current + deltaKm) * 100) / 100
+              setDistanceKm(distanceKmRef.current)
+            }
+          }
+          lastCoordsRef.current = { lat, lng }
+        }
+
         setGpsData({
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          speed: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0,
+          lat,
+          lng,
+          speed_kmh: rawSpeed,
         })
         setLastSyncTime(Date.now())
       },
@@ -129,49 +170,144 @@ export default function DriverTripPage() {
       busPosition: gpsData,
       routeStops: rStops,
       direction: trip.direction || 0,
+      routeGeometry: trip.route?.geometry,
+      status: currentStatus,
     })
   }
 
   const { nextStop, remainingKm } = tripMetrics()
 
-  const handleStatusChange = async (newStatus) => {
+  const recordEvent = async ({ eventType, reason = null, minutes = null, note = null, crowd = null }) => {
     if (!trip) return
-    setCurrentStatus(newStatus)
+    const parsedMins = minutes !== '' && minutes != null ? parseInt(minutes, 10) : null
+    const cleanMins = Number.isFinite(parsedMins) && parsedMins > 0 ? parsedMins : null
+
     try {
-      await supabase
-        .from('trips')
-        .update({ status: newStatus })
-        .eq('id', trip.id)
+      const { error: rpcErr } = await supabase.rpc('driver_record_trip_event', {
+        p_trip: trip.id,
+        p_event_type: eventType,
+        p_reason: reason || null,
+        p_delay_minutes: cleanMins,
+        p_note: note || null,
+        p_crowd_level: crowd || null,
+      })
+
+      if (rpcErr) {
+        // Fallback if migration 001 has not been applied yet
+        const updates = {}
+        if (eventType === 'delayed') {
+          updates.status = 'delayed'
+          updates.delay_reason = reason || null
+          updates.delay_minutes = cleanMins
+        } else if (eventType === 'breakdown') {
+          updates.status = 'breakdown'
+          updates.breakdown_note = note || null
+        } else if (eventType === 'resumed') {
+          updates.status = 'active'
+          updates.delay_reason = null
+          updates.delay_minutes = null
+          updates.breakdown_note = null
+        } else if (eventType === 'crowd' && crowd) {
+          updates.crowd_level = crowd
+          updates.driver_crowd_level = crowd
+          updates.driver_crowd_updated_at = new Date().toISOString()
+        }
+
+        const { error: updErr } = await supabase.from('trips').update(updates).eq('id', trip.id)
+        if (updErr && updErr.message?.includes('column')) {
+          const minimal = eventType === 'crowd' ? { crowd_level: crowd } : { status: eventType === 'resumed' ? 'active' : eventType }
+          await supabase.from('trips').update(minimal).eq('id', trip.id)
+        }
+
+        await supabase.from('trip_events').insert({
+          trip_id: trip.id,
+          event_type: eventType,
+          reason: reason || null,
+          delay_minutes: cleanMins,
+          note: note || null,
+          crowd_level: crowd || null,
+        })
+      }
     } catch (e) {
-      console.warn('Failed to update trip status:', e)
+      console.warn('Failed to record trip event:', e)
     }
+  }
+
+  const handleStatusButtonClick = async (newStatus) => {
+    if (!trip) return
+    if (newStatus === 'active') {
+      if (currentStatus === 'active') return
+      setCurrentStatus('active')
+      await recordEvent({ eventType: 'resumed', note: 'Service resumed' })
+      toast.success(t('driver.status_resumed', 'Trip status updated: Resumed'))
+      return
+    }
+
+    if (newStatus === 'delayed') {
+      setDelayReason('')
+      setDelayMinutes('')
+      setEventModal({ open: true, type: 'delayed' })
+      return
+    }
+
+    if (newStatus === 'breakdown') {
+      setBreakdownNote('')
+      setEventModal({ open: true, type: 'breakdown' })
+    }
+  }
+
+  const handleConfirmEventModal = async (e) => {
+    e.preventDefault()
+    if (!trip) return
+    setEventSaving(true)
+    if (eventModal.type === 'delayed') {
+      setCurrentStatus('delayed')
+      await recordEvent({
+        eventType: 'delayed',
+        reason: delayReason.trim() || 'Traffic / operational delay',
+        minutes: delayMinutes,
+      })
+      toast.info(t('driver.delay_recorded', 'Delay recorded and commuters notified'))
+    } else {
+      setCurrentStatus('breakdown')
+      await recordEvent({
+        eventType: 'breakdown',
+        note: breakdownNote.trim() || 'Mechanical breakdown',
+      })
+      toast.error(t('driver.breakdown_recorded', 'Breakdown reported'))
+    }
+    setEventSaving(false)
+    setEventModal({ open: false, type: 'delayed' })
   }
 
   const handleCrowdChange = async (newCrowd) => {
     if (!trip) return
     setCrowdLevel(newCrowd)
-    try {
-      await supabase
-        .from('trips')
-        .update({ crowd_level: newCrowd })
-        .eq('id', trip.id)
-    } catch (e) {
-      console.warn('Failed to update crowd level:', e)
-    }
+    await recordEvent({ eventType: 'crowd', crowd: newCrowd })
+    toast.success(t('driver.crowd_updated', 'Crowd level updated'))
   }
 
   const handleEndTrip = async () => {
     if (!trip) return
     setIsEnding(true)
     stopTracking()
+    const payload = {
+      status: 'ended',
+      ended_at: new Date().toISOString(),
+      distance_km: distanceKmRef.current,
+    }
     try {
-      await supabase
+      const { error } = await supabase
         .from('trips')
-        .update({
-          status: 'ended',
-          ended_at: new Date().toISOString(),
-        })
+        .update(payload)
         .eq('id', trip.id)
+
+      if (error && error.message?.includes('distance_km')) {
+        await supabase
+          .from('trips')
+          .update({ status: 'ended', ended_at: payload.ended_at })
+          .eq('id', trip.id)
+      }
 
       navigate('/driver/history')
     } catch (e) {
@@ -189,12 +325,14 @@ export default function DriverTripPage() {
 
   const formatLastSync = () => {
     const diffSec = Math.round((Date.now() - lastSyncTime) / 1000)
-    if (diffSec < 5) return 'just now'
+    if (diffSec < 5) return t('driver.just_now', 'just now')
     if (diffSec < 60) return `${diffSec}s ago`
     return `${Math.floor(diffSec / 60)}m ago`
   }
 
   if (!trip) return null
+
+  const isInterrupted = currentStatus === 'delayed' || currentStatus === 'breakdown'
 
   return (
     <div className="flex-1 flex flex-col justify-between space-y-4">
@@ -202,34 +340,34 @@ export default function DriverTripPage() {
       {wakeLockWarning && (
         <div className="p-3 bg-danger text-white rounded-input text-xs font-bold flex items-center gap-2 animate-pulse">
           <AlertTriangle className="w-5 h-5 shrink-0" />
-          <span>Keep this screen open! Background GPS broadcasting may be paused by your browser.</span>
+          <span>{t('driver.wake_warning', 'Keep this screen open! Background GPS broadcasting may be paused by your browser.')}</span>
         </div>
       )}
 
       {/* Top Header Card */}
       <div className="p-4 bg-surface rounded-card border border-line shadow-soft flex items-center justify-between">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0">
           <RouteBadge code={trip.route?.code} color={trip.route?.color} size="lg" />
-          <div>
-            <h2 className="text-base font-extrabold text-text font-heading leading-tight">
-              {trip.route?.name_en}
+          <div className="min-w-0">
+            <h2 className="text-base font-extrabold text-text font-heading leading-tight truncate">
+              {localName(trip.route, i18n.language)}
             </h2>
             <div className="flex items-center gap-2 mt-1">
               <span className="text-xs font-mono font-bold text-muted">
-                {trip.bus?.reg_no || 'KA-25-1001'}
+                {trip.bus?.reg_no || '---'}
               </span>
               <span className="text-[10px] px-2 py-0.5 rounded-pill bg-surface-2 text-brand font-bold uppercase tracking-wider">
-                {trip.direction === 0 ? 'Forward' : 'Return'}
+                {trip.direction === 0 ? t('driver.forward', 'Forward') : t('driver.return', 'Return')}
               </span>
             </div>
           </div>
         </div>
 
         {/* Live GPS Status */}
-        <div className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-2 border border-line rounded-pill">
+        <div className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-2 border border-line rounded-pill shrink-0">
           <LiveDot />
           <span className="text-xs font-bold text-text">
-            {networkStatus === 'reconnecting' ? 'Reconnecting' : 'GPS Live'}
+            {networkStatus === 'reconnecting' ? t('live.reconnecting', 'Reconnecting') : t('driver.gps_live', 'GPS Live')}
           </span>
         </div>
       </div>
@@ -238,25 +376,26 @@ export default function DriverTripPage() {
       <div className="grid grid-cols-2 gap-3">
         <div className="p-4 bg-surface rounded-card border border-line shadow-soft flex flex-col justify-between">
           <span className="text-[11px] font-bold text-muted uppercase tracking-wider block">
-            Next Stop
+            {t('live.next_stop', 'Next Stop')}
           </span>
           <p className="text-base font-extrabold text-text font-heading truncate my-1">
-            {nextStop?.stop?.name_en || 'En route'}
+            {localName(nextStop?.stop, i18n.language) || t('driver.en_route', 'En route')}
           </p>
           <span className="text-xs font-bold text-brand">
-            {remainingKm} km away
+            {Number.isFinite(remainingKm) ? remainingKm : 0} km • {distanceKm} km {t('driver.covered', 'covered')}
           </span>
         </div>
 
         <div className="p-4 bg-surface rounded-card border border-line shadow-soft flex flex-col justify-between">
           <span className="text-[11px] font-bold text-muted uppercase tracking-wider block">
-            Trip Duration
+            {t('driver.trip_duration', 'Trip Duration')}
           </span>
           <p className="text-xl font-extrabold text-text font-heading my-1">
             {formatTimer(elapsedSeconds)}
           </p>
           <span className="text-xs text-muted">
-            Speed: {gpsData?.speed ?? 0} km/h • Sync: {formatLastSync()}
+            {gpsData?.speed_kmh && gpsData.speed_kmh > 1 ? `${gpsData.speed_kmh} km/h • ` : ''}
+            {t('driver.sync_label', 'Sync')}: {formatLastSync()}
           </span>
         </div>
       </div>
@@ -264,12 +403,12 @@ export default function DriverTripPage() {
       {/* Driver Status Buttons (64px Min Touch Targets) */}
       <div className="space-y-2">
         <span className="text-[11px] font-bold uppercase tracking-wider text-muted block">
-          Update Transit Status
+          {t('driver.update_status', 'Update Transit Status')}
         </span>
         <div className="grid grid-cols-3 gap-2">
           <button
             type="button"
-            onClick={() => handleStatusChange('active')}
+            onClick={() => handleStatusButtonClick('active')}
             className={`min-h-[64px] rounded-input font-extrabold text-sm border flex flex-col items-center justify-center gap-1 active:scale-98 transition cursor-pointer ${
               currentStatus === 'active'
                 ? 'bg-success text-white border-success shadow-soft'
@@ -277,12 +416,12 @@ export default function DriverTripPage() {
             }`}
           >
             <CheckCircle2 className="w-5 h-5" />
-            <span>On Time</span>
+            <span>{isInterrupted ? t('driver.resumed', 'Resumed') : t('driver.on_time', 'On Time')}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => handleStatusChange('delayed')}
+            onClick={() => handleStatusButtonClick('delayed')}
             className={`min-h-[64px] rounded-input font-extrabold text-sm border flex flex-col items-center justify-center gap-1 active:scale-98 transition cursor-pointer ${
               currentStatus === 'delayed'
                 ? 'bg-amber-500 text-navy-900 border-amber-500 shadow-soft on-amber font-bold'
@@ -291,12 +430,12 @@ export default function DriverTripPage() {
             style={currentStatus === 'delayed' ? { color: 'var(--on-amber)' } : {}}
           >
             <AlertTriangle className="w-5 h-5" />
-            <span>Delayed</span>
+            <span>{t('live.delayed', 'Delayed')}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => handleStatusChange('breakdown')}
+            onClick={() => handleStatusButtonClick('breakdown')}
             className={`min-h-[64px] rounded-input font-extrabold text-sm border flex flex-col items-center justify-center gap-1 active:scale-98 transition cursor-pointer ${
               currentStatus === 'breakdown'
                 ? 'bg-danger text-white border-danger shadow-soft'
@@ -304,7 +443,7 @@ export default function DriverTripPage() {
             }`}
           >
             <ShieldAlert className="w-5 h-5" />
-            <span>Breakdown</span>
+            <span>{t('live.breakdown', 'Breakdown')}</span>
           </button>
         </div>
       </div>
@@ -312,7 +451,7 @@ export default function DriverTripPage() {
       {/* Crowd Selector (3 big buttons) */}
       <div className="space-y-2">
         <span className="text-[11px] font-bold uppercase tracking-wider text-muted block">
-          Bus Crowd Level
+          {t('driver.bus_crowd_level', 'Bus Crowd Level')}
         </span>
         <div className="grid grid-cols-3 gap-2">
           <button
@@ -326,7 +465,7 @@ export default function DriverTripPage() {
             style={crowdLevel === 'empty' ? { background: 'var(--gradient-brand)', color: 'var(--on-brand)' } : {}}
           >
             <Users className="w-4 h-4" />
-            <span>Seats Free</span>
+            <span>{t('crowd.empty', 'Seats Free')}</span>
           </button>
 
           <button
@@ -340,7 +479,7 @@ export default function DriverTripPage() {
             style={crowdLevel === 'moderate' ? { color: 'var(--on-amber)' } : {}}
           >
             <Users className="w-4 h-4" />
-            <span>Filling Up</span>
+            <span>{t('crowd.moderate', 'Filling Up')}</span>
           </button>
 
           <button
@@ -353,7 +492,7 @@ export default function DriverTripPage() {
             }`}
           >
             <Users className="w-4 h-4" />
-            <span>Packed</span>
+            <span>{t('crowd.full', 'Packed')}</span>
           </button>
         </div>
       </div>
@@ -363,12 +502,151 @@ export default function DriverTripPage() {
         <button
           type="button"
           onClick={() => setShowEndConfirm(true)}
-          className="w-full min-h-[56px] bg-danger text-white font-extrabold text-base rounded-pill shadow-soft hover:bg-danger/90 active:scale-98 transition flex items-center justify-center gap-2"
+          className="w-full min-h-[56px] bg-danger text-white font-extrabold text-base rounded-pill shadow-soft hover:bg-danger/90 active:scale-98 transition flex items-center justify-center gap-2 cursor-pointer"
         >
           <Power className="w-5 h-5" />
-          <span>END TRIP</span>
+          <span>{t('driver.end_trip', 'END TRIP')}</span>
         </button>
       </div>
+
+      {/* Delay / Breakdown Reason Modal */}
+      {eventModal.open && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-4 animate-fade-in">
+          <form
+            onSubmit={handleConfirmEventModal}
+            className="w-full max-w-sm bg-surface rounded-sheet p-5 space-y-4 shadow-xl border border-line text-left"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-text font-heading">
+                {eventModal.type === 'delayed'
+                  ? t('driver.mark_delayed', 'Report Delay')
+                  : t('driver.mark_breakdown', 'Report Breakdown')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEventModal({ open: false, type: 'delayed' })}
+                className="p-1 text-muted hover:text-text cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {eventModal.type === 'delayed' ? (
+              <>
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-text">
+                    {t('driver.delay_reason', 'Reason')}
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {['Traffic congestion', 'Road work', 'Heavy rain', 'Signal delay'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setDelayReason(preset)}
+                        className={`px-2.5 py-1 rounded-pill text-[11px] font-bold border transition cursor-pointer ${
+                          delayReason === preset
+                            ? 'bg-cobalt-500 text-white border-cobalt-500'
+                            : 'bg-surface-2 text-text border-line hover:border-brand'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="text"
+                    value={delayReason}
+                    onChange={(e) => setDelayReason(e.target.value)}
+                    placeholder={t('driver.delay_reason_placeholder', 'e.g. Heavy traffic near circle')}
+                    className="w-full h-11 px-3 bg-surface-2 border border-line rounded-input text-xs text-text focus:outline-none focus:border-brand"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-text">
+                    {t('driver.delay_minutes_optional', 'Estimated delay (minutes, optional)')}
+                  </label>
+                  <div className="flex gap-1.5">
+                    {['5', '10', '15', '30'].map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setDelayMinutes(m)}
+                        className={`flex-1 py-1.5 rounded-input text-xs font-bold border transition cursor-pointer ${
+                          delayMinutes === m
+                            ? 'bg-amber-500 text-navy-900 border-amber-500'
+                            : 'bg-surface-2 text-text border-line hover:border-brand'
+                        }`}
+                      >
+                        +{m}m
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="number"
+                    min="1"
+                    max="180"
+                    value={delayMinutes}
+                    onChange={(e) => setDelayMinutes(e.target.value)}
+                    placeholder="e.g. 10"
+                    className="w-full h-11 px-3 bg-surface-2 border border-line rounded-input text-xs text-text focus:outline-none focus:border-brand"
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-text">
+                  {t('driver.breakdown_note', 'Breakdown note')}
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {['Tyre puncture', 'Engine issue', 'Battery / electrical', 'Awaiting backup bus'].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setBreakdownNote(preset)}
+                      className={`px-2.5 py-1 rounded-pill text-[11px] font-bold border transition cursor-pointer ${
+                        breakdownNote === preset
+                          ? 'bg-danger text-white border-danger'
+                          : 'bg-surface-2 text-text border-line hover:border-danger'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  rows={2}
+                  value={breakdownNote}
+                  onChange={(e) => setBreakdownNote(e.target.value)}
+                  placeholder={t('driver.breakdown_note_placeholder', 'Describe the issue...')}
+                  className="w-full p-3 bg-surface-2 border border-line rounded-input text-xs text-text focus:outline-none focus:border-danger"
+                />
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEventModal({ open: false, type: 'delayed' })}
+                className="flex-1 py-2.5 bg-surface-2 text-text font-bold text-xs rounded-pill hover:bg-line transition cursor-pointer"
+              >
+                {t('common.cancel', 'Cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={eventSaving}
+                className={`flex-1 py-2.5 font-bold text-xs rounded-pill transition cursor-pointer ${
+                  eventModal.type === 'delayed'
+                    ? 'bg-amber-500 text-navy-900'
+                    : 'bg-danger text-white'
+                }`}
+              >
+                {eventSaving ? t('common.loading', 'Saving...') : t('common.submit', 'Submit')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Confirm End Trip Dialog */}
       {showEndConfirm && (
@@ -377,9 +655,9 @@ export default function DriverTripPage() {
             <div className="w-12 h-12 rounded-full bg-danger/10 text-danger flex items-center justify-center mx-auto">
               <Power className="w-6 h-6" />
             </div>
-            <h3 className="text-lg font-extrabold text-text font-heading">End Current Trip?</h3>
+            <h3 className="text-lg font-extrabold text-text font-heading">{t('driver.end_trip_confirm', 'End Current Trip?')}</h3>
             <p className="text-xs text-muted leading-relaxed">
-              This will stop GPS broadcasting and remove your bus from passenger live tracking.
+              {t('driver.end_trip_desc', 'This will stop GPS broadcasting and remove your bus from passenger live tracking.')}
             </p>
             <div className="flex gap-2.5 pt-2">
               <button
@@ -387,7 +665,7 @@ export default function DriverTripPage() {
                 onClick={() => setShowEndConfirm(false)}
                 className="flex-1 py-3 bg-surface-2 text-text font-bold text-xs rounded-pill hover:bg-line transition cursor-pointer"
               >
-                Cancel
+                {t('common.cancel', 'Cancel')}
               </button>
               <button
                 type="button"
@@ -395,7 +673,7 @@ export default function DriverTripPage() {
                 onClick={handleEndTrip}
                 className="flex-1 py-3 bg-danger text-white font-bold text-xs rounded-pill hover:opacity-90 active:scale-98 transition cursor-pointer"
               >
-                {isEnding ? 'Ending...' : 'Yes, End Trip'}
+                {isEnding ? t('driver.ending', 'Ending...') : t('driver.yes_end', 'Yes, End Trip')}
               </button>
             </div>
           </div>

@@ -108,7 +108,7 @@ export default function AdminComplaintsPage() {
         )
       case 'in_progress':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-warning/15 text-warning">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-soft text-amber-text">
             <Clock className="w-3 h-3" />
             <span>In Progress</span>
           </span>

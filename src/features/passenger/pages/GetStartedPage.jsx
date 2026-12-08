@@ -112,7 +112,7 @@ export default function GetStartedPage() {
         {/* Driver Link */}
         <div className="pt-2">
           <Link
-            to="/register?driver=true"
+            to="/driver/signup"
             className="text-xs font-bold text-brand hover:underline inline-flex items-center gap-1.5"
           >
             <Bus className="w-3.5 h-3.5" />

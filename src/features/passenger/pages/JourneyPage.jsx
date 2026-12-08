@@ -40,7 +40,7 @@ export default function JourneyPage() {
   const { stops, routes, routeStops, schedules, fareConfig, loading: storeLoading, initData } = useDataStore()
   const { setJourneyLegs, setMarkers, fitBounds, setBounds, clearMap } = useMapStore()
   const { isSaved, saveTrip, removeTrip, initSaved } = useSavedStore()
-  const { trips, speedsByTrip } = useLiveStore()
+  const { trips, speedsByTrip, positionsByTrip } = useLiveStore()
   const { position: userPos } = useLocationStore()
   const { addToast } = useToastStore()
 
@@ -156,18 +156,22 @@ export default function JourneyPage() {
         stop: stops.find((s) => s.id === rs.stop_id) || { id: rs.stop_id, lat: 0, lng: 0 },
       }))
     const speedHist = speedsByTrip[liveTripForLeg.id] || []
+    const posHist = positionsByTrip[liveTripForLeg.id] || []
     const eta = calculateBusEta({
       busPosition: liveTripForLeg.position,
       routeStops: rStops,
       direction: firstLeg.direction || 0,
       targetStopId: firstLeg.fromStop.id,
       speedHistory: speedHist,
+      positionHistory: posHist,
+      routeGeometry: firstLeg.route?.geometry,
+      status: liveTripForLeg.status,
     })
     if (!eta.hasPassed && eta.etaMinutes !== null) {
       return { isLive: true, etaMin: eta.etaMinutes, trip: liveTripForLeg }
     }
     return null
-  }, [liveTripForLeg, firstLeg, routeStops, stops, speedsByTrip])
+  }, [liveTripForLeg, firstLeg, routeStops, stops, speedsByTrip, positionsByTrip])
 
   // Road Routing: compute multi-leg road geometries (walking + driving)
   useEffect(() => {
@@ -498,6 +502,7 @@ export default function JourneyPage() {
           stops={stops}
           routeStops={routeStops}
           schedules={schedules}
+          boardingStopId={fromStop?.id}
         />
       )}
 
@@ -609,7 +614,7 @@ export default function JourneyPage() {
                     />
                   </div>
                   <div className="pb-3 flex-1 min-w-0">
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-600 block">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-text block">
                       Transfer Stop
                     </span>
                     <h4 className="text-sm font-bold text-text font-heading">
@@ -638,7 +643,7 @@ export default function JourneyPage() {
                 <div className="pb-3 flex-1 min-w-0 bg-surface-2 p-3.5 rounded-[16px] border border-line space-y-2">
                   <div className="flex items-center justify-between">
                     <RouteBadge code={leg.route?.code} size="sm" />
-                    <CrowdMeter level="moderate" />
+                    <CrowdMeter level={liveTripForLeg?.effective_crowd ?? liveTripForLeg?.crowd_level ?? 'unknown'} />
                   </div>
                   <p className="text-xs font-bold text-text font-heading">
                     Board Route {leg.route?.code} ({localName(leg.route, i18n.language)})
@@ -702,7 +707,7 @@ export default function JourneyPage() {
         </button>
 
         <Link
-          to={`/live?route=${journey.legs[0]?.route?.code}`}
+          to={`/live?route=${journey.legs[0]?.route?.code || ''}${fromStop?.id ? `&from=${fromStop.id}` : ''}${liveTripForLeg?.id ? `&trip=${liveTripForLeg.id}` : ''}`}
           className="flex-1 h-11 min-w-0 on-brand text-xs font-bold rounded-full shadow-soft flex items-center justify-center gap-2 active:scale-98 transition font-heading px-3"
           style={{ background: 'var(--gradient-brand)', color: 'var(--on-brand)' }}
         >

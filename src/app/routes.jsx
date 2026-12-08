@@ -52,6 +52,8 @@ const DriverStartPage = lazy(() => import('@/features/driver/pages/DriverStartPa
 const DriverTripPage = lazy(() => import('@/features/driver/pages/DriverTripPage'))
 const DriverHistoryPage = lazy(() => import('@/features/driver/pages/DriverHistoryPage'))
 const DriverBusPage = lazy(() => import('@/features/driver/pages/DriverBusPage'))
+const DriverSignUpPage = lazy(() => import('@/features/driver/pages/DriverSignUpPage'))
+const DriverSignInPage = lazy(() => import('@/features/driver/pages/DriverSignInPage'))
 
 // Lazy loaded admin layout & pages
 const AdminLayout = lazy(() => import('@/features/admin/layouts/AdminLayout'))
@@ -229,6 +231,22 @@ export const router = createBrowserRouter([
         <RegisterPage />
       </PublicRoute>
     ),
+  },
+  {
+    path: '/signup',
+    element: withBoundary(
+      <PublicRoute>
+        <RegisterPage />
+      </PublicRoute>
+    ),
+  },
+  {
+    path: '/driver/signup',
+    element: withBoundary(<DriverSignUpPage />),
+  },
+  {
+    path: '/driver/signin',
+    element: withBoundary(<DriverSignInPage />),
   },
   {
     path: '/forgot-password',

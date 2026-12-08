@@ -1,21 +1,28 @@
 import { useState, useEffect, useMemo } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
 import {
   Calendar,
   Download,
   Printer,
   Bus,
   FileSpreadsheet,
+  AlertTriangle,
+  ShieldAlert,
+  Users,
 } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { useAuthStore } from '@/store/authStore'
+import { useDataStore } from '@/store/dataStore'
+import { buildTripReport, buildTripReportsSummary, buildDriverTripsCsv } from '@/lib/tripReport'
 import RouteBadge from '@/components/ui/RouteBadge'
 import StatTile from '@/components/ui/StatTile'
+import CrowdMeter from '@/components/ui/CrowdMeter'
 import SegmentedControl from '@/components/ui/SegmentedControl'
 
 export default function DriverHistoryPage() {
-  const navigate = useNavigate()
+  const { t } = useTranslation()
   const { user, profile } = useAuthStore()
+  const { routeStops, initData } = useDataStore()
 
   const [driverRow, setDriverRow] = useState(null)
   const [rangeType, setRangeType] = useState('7d') // '7d' | '30d' | 'custom'
@@ -30,9 +37,14 @@ export default function DriverHistoryPage() {
 
   const [dailyReport, setDailyReport] = useState([])
   const [trips, setTrips] = useState([])
+  const [eventsByTrip, setEventsByTrip] = useState({})
+  const [crowdReportsByTrip, setCrowdReportsByTrip] = useState({})
   const [loading, setLoading] = useState(true)
 
-  // Calculate Date bounds
+  useEffect(() => {
+    initData()
+  }, [initData])
+
   const { fromIso, toIso } = useMemo(() => {
     const now = new Date()
     let from = new Date()
@@ -51,14 +63,12 @@ export default function DriverHistoryPage() {
     return { fromIso: from.toISOString(), toIso: now.toISOString() }
   }, [rangeType, customFrom, customTo])
 
-  // Fetch driver record and data
   useEffect(() => {
     if (!user) return
 
     const fetchData = async () => {
       setLoading(true)
       try {
-        // 1. Get driver record with assigned bus
         const { data: dRow } = await supabase
           .from('drivers')
           .select('*, bus:buses(*)')
@@ -68,18 +78,12 @@ export default function DriverHistoryPage() {
         setDriverRow(dRow)
 
         if (dRow?.id) {
-          // 2. Fetch daily report from RPC driver_report
           const { data: reportData, error: reportErr } = await supabase.rpc('driver_report', {
             p_from: fromIso,
             p_to: toIso,
           })
-          if (!reportErr && reportData) {
-            setDailyReport(reportData)
-          } else {
-            setDailyReport([])
-          }
+          setDailyReport(!reportErr && reportData ? reportData : [])
 
-          // 3. Fetch detailed trips
           const { data: tripsData, error: tripsErr } = await supabase
             .from('trips')
             .select('*, route:routes(*), bus:buses(*)')
@@ -88,10 +92,32 @@ export default function DriverHistoryPage() {
             .lte('started_at', toIso)
             .order('started_at', { ascending: false })
 
-          if (!tripsErr && tripsData) {
-            setTrips(tripsData)
+          const loadedTrips = !tripsErr && tripsData ? tripsData : []
+          setTrips(loadedTrips)
+
+          const tripIds = loadedTrips.map((tr) => tr.id)
+          if (tripIds.length > 0) {
+            const [eventsRes, crowdRes] = await Promise.all([
+              supabase.from('trip_events').select('*').in('trip_id', tripIds).order('created_at', { ascending: true }),
+              supabase.from('crowd_reports').select('*').in('trip_id', tripIds).order('created_at', { ascending: true }),
+            ])
+
+            const evMap = {}
+            ;(eventsRes.data || []).forEach((ev) => {
+              if (!evMap[ev.trip_id]) evMap[ev.trip_id] = []
+              evMap[ev.trip_id].push(ev)
+            })
+            setEventsByTrip(evMap)
+
+            const crMap = {}
+            ;(crowdRes.data || []).forEach((cr) => {
+              if (!crMap[cr.trip_id]) crMap[cr.trip_id] = []
+              crMap[cr.trip_id].push(cr)
+            })
+            setCrowdReportsByTrip(crMap)
           } else {
-            setTrips([])
+            setEventsByTrip({})
+            setCrowdReportsByTrip({})
           }
         }
       } catch (err) {
@@ -104,78 +130,30 @@ export default function DriverHistoryPage() {
     fetchData()
   }, [user, fromIso, toIso])
 
-  // Aggregate metrics
-  const summary = useMemo(() => {
-    const totalTrips = trips.length
-    let totalMinutes = 0
-    let delayedCount = 0
-    let breakdownCount = 0
-
-    trips.forEach((t) => {
-      if (t.started_at) {
-        const start = new Date(t.started_at).getTime()
-        const end = t.ended_at ? new Date(t.ended_at).getTime() : Date.now()
-        totalMinutes += Math.max(1, Math.round((end - start) / 60000))
-      }
-      if (t.status === 'delayed') delayedCount++
-      if (t.status === 'breakdown') breakdownCount++
+  const routeDistanceMap = useMemo(() => {
+    const map = {}
+    ;(routeStops || []).forEach((rs) => {
+      map[rs.route_id] = (map[rs.route_id] || 0) + (Number(rs.dist_km) || 0)
     })
+    return map
+  }, [routeStops])
 
-    const totalHours = (totalMinutes / 60).toFixed(1)
+  const tripReports = useMemo(() => {
+    return trips.map((tr) =>
+      buildTripReport(
+        tr,
+        eventsByTrip[tr.id] || [],
+        crowdReportsByTrip[tr.id] || [],
+        routeDistanceMap[tr.route_id] || 0
+      )
+    )
+  }, [trips, eventsByTrip, crowdReportsByTrip, routeDistanceMap])
 
-    return { totalTrips, totalMinutes, totalHours, delayedCount, breakdownCount }
-  }, [trips])
+  const summary = useMemo(() => buildTripReportsSummary(tripReports), [tripReports])
 
-  const formatDuration = (started, ended) => {
-    if (!started) return '--'
-    const startMs = new Date(started).getTime()
-    const endMs = ended ? new Date(ended).getTime() : Date.now()
-    const mins = Math.max(1, Math.round((endMs - startMs) / 60000))
-    if (mins >= 60) {
-      const h = Math.floor(mins / 60)
-      const m = mins % 60
-      return `${h}h ${m}m`
-    }
-    return `${mins} min`
-  }
-
-  // Client-side CSV Download
   const handleDownloadCsv = () => {
-    if (trips.length === 0) return
-
-    const headers = [
-      'Trip ID',
-      'Route Code',
-      'Route Title',
-      'Direction',
-      'Bus Number',
-      'Status',
-      'Started At',
-      'Ended At',
-      'Duration (min)',
-      'Crowd Level',
-    ]
-
-    const rows = trips.map((t) => {
-      const startMs = t.started_at ? new Date(t.started_at).getTime() : null
-      const endMs = t.ended_at ? new Date(t.ended_at).getTime() : Date.now()
-      const durMin = startMs ? Math.max(1, Math.round((endMs - startMs) / 60000)) : 0
-
-      return [
-        `"${t.id}"`,
-        `"${t.route?.code || ''}"`,
-        `"${(t.route?.name_en || '').replace(/"/g, '""')}"`,
-        t.direction === 1 ? '"Return (1)"' : '"Forward (0)"',
-        `"${t.bus?.reg_no || ''}"`,
-        `"${t.status || ''}"`,
-        `"${t.started_at || ''}"`,
-        `"${t.ended_at || ''}"`,
-        durMin,
-        `"${t.crowd_level || 'normal'}"`,
-      ]
-    })
-
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n')
+    if (tripReports.length === 0) return
+    const csvContent = buildDriverTripsCsv(tripReports)
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -194,6 +172,12 @@ export default function DriverHistoryPage() {
   const driverName = profile?.full_name || user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'Driver'
   const busNumber = driverRow?.bus?.reg_no || 'No bus assigned'
 
+  const formatDateTime = (iso) => {
+    if (!iso) return '--'
+    const d = new Date(iso)
+    return `${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+  }
+
   return (
     <div className="flex-1 flex flex-col space-y-5 pb-8 text-left">
       {/* Print Stylesheet */}
@@ -208,12 +192,14 @@ export default function DriverHistoryPage() {
 
       {/* Header with Actions */}
       <div className="flex items-center justify-between pb-2 border-b border-line no-print">
-        <h1 className="font-extrabold text-base text-text font-heading">Driver History & Reports</h1>
+        <h1 className="font-extrabold text-base text-text font-heading">
+          {t('driver.history_title', 'Driver History & Reports')}
+        </h1>
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={handleDownloadCsv}
-            disabled={trips.length === 0}
+            disabled={tripReports.length === 0}
             className="px-3 py-1.5 rounded-pill bg-surface border border-line text-text shadow-soft hover:bg-surface-2 disabled:opacity-40 transition text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             title="Download CSV"
           >
@@ -240,7 +226,9 @@ export default function DriverHistoryPage() {
           </div>
           <div>
             <h2 className="text-sm font-extrabold text-text font-heading print-text-dark">{driverName}</h2>
-            <p className="text-xs text-muted font-mono print-text-dark">Assigned Bus: <strong className="text-text">{busNumber}</strong></p>
+            <p className="text-xs text-muted font-mono print-text-dark">
+              Assigned Bus: <strong className="text-text">{busNumber}</strong>
+            </p>
           </div>
         </div>
         <div className="text-right">
@@ -297,7 +285,7 @@ export default function DriverHistoryPage() {
         <StatTile label="Breakdowns" value={summary.breakdownCount} />
       </div>
 
-      {/* Daily Aggregation Table (from driver_report RPC) */}
+      {/* Daily Aggregation Table */}
       {dailyReport && dailyReport.length > 0 && (
         <div className="p-4 bg-surface border border-line rounded-card space-y-3 shadow-soft print-clean">
           <h3 className="text-xs font-extrabold uppercase tracking-wider text-text print-text-dark">
@@ -322,9 +310,9 @@ export default function DriverHistoryPage() {
                     </td>
                     <td className="py-2.5 px-3 text-text print-text-dark font-medium">{row.trips_count}</td>
                     <td className="py-2.5 px-3 text-text print-text-dark font-medium">
-                      {Math.round(row.total_minutes / 60)}h {row.total_minutes % 60}m
+                      {Math.floor(row.total_minutes / 60)}h {Math.round(row.total_minutes % 60)}m
                     </td>
-                    <td className="py-2.5 px-3 text-amber-600 font-bold print-text-dark">{row.delayed_count}</td>
+                    <td className="py-2.5 px-3 text-[#7A4D00] dark:text-amber-400 font-bold print-text-dark">{row.delayed_count}</td>
                     <td className="py-2.5 pl-3 text-danger font-bold print-text-dark">{row.breakdown_count}</td>
                   </tr>
                 ))}
@@ -334,16 +322,16 @@ export default function DriverHistoryPage() {
         </div>
       )}
 
-      {/* Detailed Trip List */}
+      {/* Detailed Trip List with Events, Crowd Timeline, Distance */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-extrabold uppercase tracking-wider text-text print-text-dark">
-            Trip Logs ({trips.length})
+            Trip Logs ({tripReports.length})
           </h3>
           <button
             type="button"
             onClick={handleDownloadCsv}
-            disabled={trips.length === 0}
+            disabled={tripReports.length === 0}
             className="text-[11px] font-bold text-brand hover:underline flex items-center gap-1 no-print disabled:opacity-50 cursor-pointer"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
@@ -355,60 +343,116 @@ export default function DriverHistoryPage() {
           <div className="flex items-center justify-center p-8">
             <div className="w-8 h-8 border-4 border-brand border-t-transparent rounded-full animate-spin" />
           </div>
-        ) : trips.length > 0 ? (
-          <div className="space-y-2.5">
-            {trips.map((t) => (
+        ) : tripReports.length > 0 ? (
+          <div className="space-y-3">
+            {tripReports.map((r) => (
               <div
-                key={t.id}
-                className="p-3.5 bg-surface border border-line rounded-card shadow-soft space-y-2 text-left print-clean"
+                key={r.id}
+                className="p-4 bg-surface border border-line rounded-card shadow-soft space-y-3 text-left print-clean"
               >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <RouteBadge code={t.route?.code} color={t.route?.color} size="sm" />
-                    <span className="text-xs font-bold text-text truncate max-w-[160px] print-text-dark">
-                      {t.route?.name_en}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <RouteBadge code={r.route?.code} color={r.route?.color} size="sm" />
+                    <span className="text-xs font-bold text-text truncate print-text-dark">
+                      {r.route?.name_en}
                     </span>
                   </div>
                   <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-pill capitalize ${t.status === 'ended'
-                      ? 'bg-surface-2 text-muted'
-                      : t.status === 'delayed'
-                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                        : t.status === 'breakdown'
-                          ? 'bg-danger/10 text-danger'
-                          : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                      }`}
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-pill capitalize shrink-0 ${
+                      r.status === 'ended'
+                        ? 'bg-surface-2 text-muted'
+                        : r.status === 'delayed'
+                          ? 'bg-amber-100 text-[#7A4D00] dark:bg-amber-950/60 dark:text-amber-300'
+                          : r.status === 'breakdown'
+                            ? 'bg-danger/10 text-danger'
+                            : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                    }`}
                   >
-                    {t.status}
+                    {r.status}
                   </span>
                 </div>
 
+                {/* Start / End / Duration / Distance */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-line text-[11px] text-muted print-text-dark">
                   <div>
-                    <span className="block text-[9px] uppercase font-bold text-muted">Direction</span>
-                    <span className="font-bold text-text print-text-dark">
-                      {t.direction === 1 ? 'Return (1)' : 'Forward (0)'}
+                    <span className="block text-[9px] uppercase font-bold text-muted">Start / End</span>
+                    <span className="font-mono text-text print-text-dark block">
+                      {formatDateTime(r.started_at)}
+                    </span>
+                    <span className="font-mono text-[10px] text-muted block">
+                      &rarr; {r.ended_at ? new Date(r.ended_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Ongoing'}
                     </span>
                   </div>
                   <div>
-                    <span className="block text-[9px] uppercase font-bold text-muted">Bus</span>
-                    <span className="font-mono font-bold text-text print-text-dark">
-                      {t.bus?.reg_no || '---'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="block text-[9px] uppercase font-bold text-muted">Start Time</span>
-                    <span className="font-mono text-text print-text-dark">
-                      {t.started_at ? new Date(t.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="block text-[9px] uppercase font-bold text-muted">Duration</span>
+                    <span className="block text-[9px] uppercase font-bold text-muted">Duration &amp; Distance</span>
                     <span className="font-mono font-bold text-brand print-text-dark">
-                      {formatDuration(t.started_at, t.ended_at)}
+                      {r.durationLabel} • {r.distanceKm} km
                     </span>
+                  </div>
+                  <div>
+                    <span className="block text-[9px] uppercase font-bold text-muted">Bus / Direction</span>
+                    <span className="font-mono font-bold text-text print-text-dark">
+                      {r.bus?.reg_no || '---'} ({r.direction === 1 ? 'Return' : 'Forward'})
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[9px] uppercase font-bold text-muted">Peak Crowd ({r.passengerCrowdReportCount} reports)</span>
+                    <div className="mt-0.5">
+                      <CrowdMeter level={r.peakCrowd} />
+                    </div>
                   </div>
                 </div>
+
+                {/* Delay Events */}
+                {r.delayEvents.length > 0 && (
+                  <div className="p-2.5 bg-amber-100/60 dark:bg-amber-950/30 rounded-input border border-amber-500/30 space-y-1 text-[11px] print-clean">
+                    <div className="font-bold text-[#7A4D00] dark:text-amber-300 flex items-center gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      <span>Delay Events ({r.delayEvents.length})</span>
+                    </div>
+                    {r.delayEvents.map((ev, idx) => (
+                      <div key={ev.id || idx} className="text-text font-mono text-[10.5px] print-text-dark">
+                        • {new Date(ev.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {ev.delay_minutes ? ` (+${ev.delay_minutes} min)` : ''} — {ev.reason}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Breakdown Events */}
+                {r.breakdownEvents.length > 0 && (
+                  <div className="p-2.5 bg-danger/10 rounded-input border border-danger/30 space-y-1 text-[11px] print-clean">
+                    <div className="font-bold text-danger flex items-center gap-1">
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                      <span>Breakdown Events ({r.breakdownEvents.length})</span>
+                    </div>
+                    {r.breakdownEvents.map((ev, idx) => (
+                      <div key={ev.id || idx} className="text-text font-mono text-[10.5px] print-text-dark">
+                        • {new Date(ev.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} — {ev.note}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Crowd Timeline */}
+                {r.crowdTimeline.length > 0 && (
+                  <div className="pt-2 border-t border-line/60 space-y-1 text-[10.5px]">
+                    <div className="font-bold text-muted flex items-center gap-1 uppercase text-[9.5px]">
+                      <Users className="w-3 h-3" />
+                      <span>Crowd Timeline</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {r.crowdTimeline.map((c, idx) => (
+                        <span
+                          key={idx}
+                          className="px-2 py-0.5 rounded-pill bg-surface-2 border border-line font-mono text-[10px] text-text print-clean"
+                        >
+                          {new Date(c.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} ({c.source}): {c.level}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>

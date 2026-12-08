@@ -33,7 +33,7 @@ const PAGES = [
   { key: 'register', path: '/register' },
   { key: 'profile', path: '/profile' },
   { key: 'driver', path: '/driver' },
-  { key: 'admin', path: '/admin/login' },
+  { key: 'admin', path: '/12345678/admin/login' },
 ]
 
 async function run() {
@@ -83,12 +83,21 @@ async function run() {
           const targetUrl = `${baseUrl}${targetPage.path}`
 
           try {
-            await page.addInitScript((th) => {
+            await page.addInitScript(({ th, key }) => {
               window.localStorage.setItem('nb-theme', th)
-              window.sessionStorage.setItem('nb_mock_driver', 'true')
-              window.sessionStorage.setItem('nb_mock_admin', 'true')
               document.documentElement.setAttribute('data-theme', th)
-            }, theme)
+              if (key === 'driver' || key === 'profile') {
+                window.__mockAuth = {
+                  user: { id: 'theme-test-user', email: `${key}@test.local` },
+                  profile: {
+                    id: 'theme-test-user',
+                    full_name: key === 'driver' ? 'Theme Driver' : 'Theme User',
+                    role: key === 'driver' ? 'driver' : 'passenger',
+                    preferred_lang: 'en',
+                  },
+                }
+              }
+            }, { th: theme, key: targetPage.key })
 
             await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 15000 })
             await page.evaluate((th) => {

@@ -252,8 +252,8 @@ export default function HomePage() {
           className="p-4 bg-surface rounded-[20px] border border-line flex flex-col justify-between hover:border-cobalt-500 transition"
           style={{ boxShadow: 'var(--shadow-soft)' }}
         >
-          <div className="w-9 h-9 rounded-full bg-amber-100 dark:bg-amber-950/40 flex items-center justify-center mb-2.5">
-            <Bookmark className="w-4 h-4 text-amber-500" />
+          <div className="w-9 h-9 rounded-full bg-sky-100 dark:bg-surface-2 flex items-center justify-center mb-2.5">
+            <Bookmark className="w-4 h-4 text-cobalt-500" />
           </div>
           <div>
             <h3 className="text-sm font-extrabold text-ink-950 font-heading">{t('nav.saved')}</h3>

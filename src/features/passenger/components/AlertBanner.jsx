@@ -81,15 +81,15 @@ export default function AlertBanner() {
       className="p-3.5 sm:p-4 rounded-[18px] bg-surface border-2 border-amber-500/50 text-text flex items-start justify-between gap-3 shadow-soft transition-all"
     >
       <div className="flex items-start gap-3 min-w-0 flex-1">
-        <div className="w-8 h-8 rounded-full bg-amber-500/20 text-amber-500 flex items-center justify-center shrink-0 mt-0.5">
-          <Bell className="w-4 h-4 text-amber-500 animate-pulse" />
+        <div className="w-8 h-8 rounded-full bg-amber-soft text-amber-text flex items-center justify-center shrink-0 mt-0.5">
+          <Bell className="w-4 h-4 text-amber-text animate-pulse" />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-bold font-heading text-text leading-tight">
               {activeAlert.title}
             </span>
-            <span className="text-[9px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-500 border border-amber-500/30 tracking-wider">
+            <span className="text-[9px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-amber-soft text-amber-text border border-amber-500/30 tracking-wider">
               {activeAlert.type || 'Notice'}
             </span>
           </div>

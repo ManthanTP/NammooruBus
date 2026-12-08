@@ -1,9 +1,28 @@
 import { create } from 'zustand'
 import { supabase } from '@/lib/supabase'
+import { resolveCrowdLevel, normalizeCrowdLevel } from '@/lib/crowd'
+
+function computeEffectiveTripCrowd(trip, reportsByTrip, now = Date.now()) {
+  const reports = reportsByTrip[trip.id] || []
+  const resolved = resolveCrowdLevel({
+    driverCrowdLevel: trip.driver_crowd_level ?? (trip.driver_crowd_updated_at ? trip.crowd_level : null),
+    driverCrowdUpdatedAt: trip.driver_crowd_updated_at,
+    passengerReports: reports,
+    now,
+  })
+  // If database does not yet have driver_crowd_updated_at column migrated, fall back to trip.crowd_level if recent
+  if (resolved.level === 'unknown' && trip.crowd_level && !trip.driver_crowd_updated_at && reports.length === 0) {
+    const norm = normalizeCrowdLevel(trip.crowd_level)
+    if (norm) return { ...resolved, level: norm }
+  }
+  return resolved
+}
 
 export const useLiveStore = create((set, get) => ({
-  trips: [], // Active trips with joined bus_positions, route, and driver
-  speedsByTrip: {}, // Map of trip_id -> array of recent speeds
+  trips: [], // Active trips with joined bus_positions, route, and effective crowd
+  speedsByTrip: {}, // Map of trip_id -> array of recent real speeds (> 1 km/h)
+  positionsByTrip: {}, // Map of trip_id -> array of last 5 position updates { lat, lng, speed_kmh, updated_at }
+  crowdReportsByTrip: {}, // Map of trip_id -> recent passenger crowd_reports
   selectedTripId: null,
   isReconnecting: false,
   subscriberCount: 0,
@@ -11,62 +30,148 @@ export const useLiveStore = create((set, get) => ({
   pollTimer: null,
   staleTimer: null,
 
-  // Set selected trip
   setSelectedTripId: (id) => set({ selectedTripId: id }),
 
-  // Number of active trips currently running
   getActiveCount: () => {
     const now = Date.now()
     return get().trips.filter((t) => {
       if (t.status === 'ended') return false
       if (!t.position?.updated_at) return false
       const ageMs = now - new Date(t.position.updated_at).getTime()
-      return ageMs < 300 * 1000 // Exclude older than 5 minutes
+      return ageMs < 300 * 1000
     }).length
   },
 
-  // Initial fetch of active trips and positions
   fetchActiveTrips: async () => {
     try {
-      const { data: tripsData, error: tripsError } = await supabase
+      let tripsData = null
+      let tripsError = null
+
+      const fullSelect = `
+        id,
+        direction,
+        status,
+        crowd_level,
+        driver_crowd_level,
+        driver_crowd_updated_at,
+        delay_reason,
+        delay_minutes,
+        breakdown_note,
+        started_at,
+        route_id,
+        bus_id,
+        driver_id,
+        bus:buses(id, reg_no),
+        route:routes(id, code, name_en, name_kn, color, geometry),
+        position:bus_positions(lat, lng, speed_kmh, heading, updated_at)
+      `
+
+      const res = await supabase
         .from('trips')
-        .select(`
-          id,
-          direction,
-          status,
-          crowd_level,
-          started_at,
-          route_id,
-          bus_id,
-          driver_id,
-          bus:buses(id, reg_no),
-          route:routes(id, code, name_en, name_kn, color),
-          position:bus_positions(lat, lng, speed_kmh, heading, updated_at)
-        `)
+        .select(fullSelect)
         .neq('status', 'ended')
+
+      if (res.error && (res.error.message?.includes('column') || res.error.code === '42703')) {
+        // Fallback if 001 migration has not been executed yet on live DB
+        const fallback = await supabase
+          .from('trips')
+          .select(`
+            id,
+            direction,
+            status,
+            crowd_level,
+            started_at,
+            route_id,
+            bus_id,
+            driver_id,
+            bus:buses(id, reg_no),
+            route:routes(id, code, name_en, name_kn, color, geometry),
+            position:bus_positions(lat, lng, speed_kmh, heading, updated_at)
+          `)
+          .neq('status', 'ended')
+        tripsData = fallback.data
+        tripsError = fallback.error
+      } else {
+        tripsData = res.data
+        tripsError = res.error
+      }
 
       if (tripsError) throw tripsError
 
       const now = Date.now()
-      // Filter out trips whose positions are older than 5 minutes
       const validTrips = (tripsData || []).filter((t) => {
         if (!t.position?.updated_at) return false
         const ageMs = now - new Date(t.position.updated_at).getTime()
         return ageMs <= 300 * 1000
       })
 
-      // Update speed histories
+      // Fetch recent crowd_reports (last 10 min) for active trips
+      const activeIds = validTrips.map((t) => t.id)
+      const reportsByTrip = { ...get().crowdReportsByTrip }
+      if (activeIds.length > 0) {
+        try {
+          const tenMinAgo = new Date(now - 10 * 60 * 1000).toISOString()
+          const { data: crData } = await supabase
+            .from('crowd_reports')
+            .select('trip_id, level, created_at')
+            .in('trip_id', activeIds)
+            .gte('created_at', tenMinAgo)
+            .order('created_at', { ascending: false })
+
+          if (Array.isArray(crData)) {
+            activeIds.forEach((id) => {
+              reportsByTrip[id] = []
+            })
+            crData.forEach((r) => {
+              if (!reportsByTrip[r.trip_id]) reportsByTrip[r.trip_id] = []
+              reportsByTrip[r.trip_id].push(r)
+            })
+          }
+        } catch (_) {
+          // crowd_reports may not have public read RLS before migration 001
+        }
+      }
+
       const speeds = { ...get().speedsByTrip }
-      validTrips.forEach((t) => {
-        if (t.position?.speed_kmh !== undefined && t.position?.speed_kmh !== null) {
+      const positions = { ...get().positionsByTrip }
+
+      const enrichedTrips = validTrips.map((t) => {
+        const pos = t.position
+        if (pos?.speed_kmh !== undefined && pos?.speed_kmh !== null && Number(pos.speed_kmh) > 1) {
           if (!speeds[t.id]) speeds[t.id] = []
-          speeds[t.id] = [...speeds[t.id].slice(-9), t.position.speed_kmh]
+          speeds[t.id] = [...speeds[t.id].slice(-9), Number(pos.speed_kmh)]
+        }
+
+        if (pos?.lat != null && pos?.lng != null) {
+          const prevList = positions[t.id] || []
+          const last = prevList[prevList.length - 1]
+          if (!last || last.updated_at !== pos.updated_at || last.lat !== pos.lat || last.lng !== pos.lng) {
+            positions[t.id] = [
+              ...prevList.slice(-4),
+              {
+                lat: Number(pos.lat),
+                lng: Number(pos.lng),
+                speed_kmh: pos.speed_kmh,
+                updated_at: pos.updated_at,
+              },
+            ]
+          }
+        }
+
+        const crowdInfo = computeEffectiveTripCrowd(t, reportsByTrip, now)
+        return {
+          ...t,
+          effective_crowd: crowdInfo.level,
+          crowd_source: crowdInfo.source,
+          crowd_report_count: crowdInfo.recentReportCount,
         }
       })
 
       set({
-        trips: validTrips,
+        trips: enrichedTrips,
         speedsByTrip: speeds,
+        positionsByTrip: positions,
+        crowdReportsByTrip: reportsByTrip,
         isReconnecting: false,
       })
     } catch (err) {
@@ -75,38 +180,41 @@ export const useLiveStore = create((set, get) => ({
     }
   },
 
-  // Subscribe to Realtime postgres_changes
   subscribe: () => {
     const count = get().subscriberCount + 1
     set({ subscriberCount: count })
 
-    if (get().channel) {
-      // Already subscribed
-      return
-    }
+    if (get().channel) return
 
-    // 1. Initial fetch
     get().fetchActiveTrips()
 
-    // 2. Setup periodic stale cleanup & polling fallback
     const pollTimer = setInterval(() => {
       get().fetchActiveTrips()
-    }, 10000) // Fallback 10s poll
+    }, 10000)
 
     const staleTimer = setInterval(() => {
-      // Remove trips with position age > 300s
       const now = Date.now()
+      const reportsByTrip = get().crowdReportsByTrip
       set((state) => ({
-        trips: state.trips.filter((t) => {
-          if (t.status === 'ended') return false
-          if (!t.position?.updated_at) return false
-          const ageMs = now - new Date(t.position.updated_at).getTime()
-          return ageMs < 300 * 1000
-        }),
+        trips: state.trips
+          .filter((t) => {
+            if (t.status === 'ended') return false
+            if (!t.position?.updated_at) return false
+            const ageMs = now - new Date(t.position.updated_at).getTime()
+            return ageMs < 300 * 1000
+          })
+          .map((t) => {
+            const crowdInfo = computeEffectiveTripCrowd(t, reportsByTrip, now)
+            return {
+              ...t,
+              effective_crowd: crowdInfo.level,
+              crowd_source: crowdInfo.source,
+              crowd_report_count: crowdInfo.recentReportCount,
+            }
+          }),
       }))
     }, 5000)
 
-    // 3. Create Supabase Realtime channel
     const channel = supabase
       .channel('nammooru-live-changes')
       .on(
@@ -125,7 +233,6 @@ export const useLiveStore = create((set, get) => ({
             set((state) => {
               const tripIndex = state.trips.findIndex((t) => t.id === newPos.trip_id)
               if (tripIndex === -1) {
-                // Trip not loaded yet, trigger refetch
                 get().fetchActiveTrips()
                 return state
               }
@@ -136,16 +243,33 @@ export const useLiveStore = create((set, get) => ({
                 position: newPos,
               }
 
-              // Update speeds window
               const currentSpeeds = state.speedsByTrip[newPos.trip_id] || []
-              const updatedSpeeds = {
-                ...state.speedsByTrip,
-                [newPos.trip_id]: [...currentSpeeds.slice(-9), newPos.speed_kmh || 17],
+              const repSpeed = Number(newPos.speed_kmh)
+              const updatedSpeeds = Number.isFinite(repSpeed) && repSpeed > 1
+                ? {
+                    ...state.speedsByTrip,
+                    [newPos.trip_id]: [...currentSpeeds.slice(-9), repSpeed],
+                  }
+                : state.speedsByTrip
+
+              const prevPosList = state.positionsByTrip[newPos.trip_id] || []
+              const updatedPositions = {
+                ...state.positionsByTrip,
+                [newPos.trip_id]: [
+                  ...prevPosList.slice(-4),
+                  {
+                    lat: Number(newPos.lat),
+                    lng: Number(newPos.lng),
+                    speed_kmh: newPos.speed_kmh,
+                    updated_at: newPos.updated_at || new Date().toISOString(),
+                  },
+                ],
               }
 
               return {
                 trips: updatedTrips,
                 speedsByTrip: updatedSpeeds,
+                positionsByTrip: updatedPositions,
                 isReconnecting: false,
               }
             })
@@ -173,14 +297,52 @@ export const useLiveStore = create((set, get) => ({
               }
 
               const updatedTrips = [...state.trips]
-              updatedTrips[tripIndex] = {
+              const merged = {
                 ...updatedTrips[tripIndex],
                 status: newTrip.status,
                 crowd_level: newTrip.crowd_level,
+                driver_crowd_level: newTrip.driver_crowd_level ?? updatedTrips[tripIndex].driver_crowd_level,
+                driver_crowd_updated_at: newTrip.driver_crowd_updated_at ?? updatedTrips[tripIndex].driver_crowd_updated_at,
+                delay_reason: newTrip.delay_reason,
+                delay_minutes: newTrip.delay_minutes,
+                breakdown_note: newTrip.breakdown_note,
+              }
+              const crowdInfo = computeEffectiveTripCrowd(merged, state.crowdReportsByTrip, Date.now())
+              updatedTrips[tripIndex] = {
+                ...merged,
+                effective_crowd: crowdInfo.level,
+                crowd_source: crowdInfo.source,
+                crowd_report_count: crowdInfo.recentReportCount,
               }
               return { trips: updatedTrips }
             })
           }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'crowd_reports' },
+        (payload) => {
+          const newRep = payload.new
+          if (!newRep?.trip_id) return
+          set((state) => {
+            const existing = state.crowdReportsByTrip[newRep.trip_id] || []
+            const updatedReports = {
+              ...state.crowdReportsByTrip,
+              [newRep.trip_id]: [newRep, ...existing].slice(0, 50),
+            }
+            const updatedTrips = state.trips.map((t) => {
+              if (t.id !== newRep.trip_id) return t
+              const crowdInfo = computeEffectiveTripCrowd(t, updatedReports, Date.now())
+              return {
+                ...t,
+                effective_crowd: crowdInfo.level,
+                crowd_source: crowdInfo.source,
+                crowd_report_count: crowdInfo.recentReportCount,
+              }
+            })
+            return { crowdReportsByTrip: updatedReports, trips: updatedTrips }
+          })
         }
       )
       .subscribe((status) => {
@@ -194,7 +356,6 @@ export const useLiveStore = create((set, get) => ({
     set({ channel, pollTimer, staleTimer })
   },
 
-  // Unsubscribe when components unmount
   unsubscribe: () => {
     const count = Math.max(0, get().subscriberCount - 1)
     set({ subscriberCount: count })
@@ -207,7 +368,6 @@ export const useLiveStore = create((set, get) => ({
     }
   },
 
-  // Reset store on logout
   resetStore: () => {
     if (get().channel) {
       supabase.removeChannel(get().channel)
@@ -217,6 +377,8 @@ export const useLiveStore = create((set, get) => ({
     set({
       trips: [],
       speedsByTrip: {},
+      positionsByTrip: {},
+      crowdReportsByTrip: {},
       selectedTripId: null,
       isReconnecting: false,
       subscriberCount: 0,
@@ -226,12 +388,47 @@ export const useLiveStore = create((set, get) => ({
     })
   },
 
-  // Call Supabase report_crowd RPC
   reportCrowd: async (tripId, level) => {
+    const normLevel = normalizeCrowdLevel(level)
+    if (!normLevel) {
+      return { success: false, rateLimited: false, error: new Error('Invalid crowd level') }
+    }
     const { error } = await supabase.rpc('report_crowd', {
       p_trip: tripId,
-      p_level: level,
+      p_level: normLevel,
     })
-    return { error }
+
+    if (error) {
+      const msg = (error.message || '').toLowerCase()
+      return {
+        success: false,
+        rateLimited: msg.includes('rate_limited'),
+        error,
+      }
+    }
+
+    // Optimistically update local crowd report list and recompute effective crowd
+    const nowIso = new Date().toISOString()
+    set((state) => {
+      const existing = state.crowdReportsByTrip[tripId] || []
+      const updatedReports = {
+        ...state.crowdReportsByTrip,
+        [tripId]: [{ trip_id: tripId, level: normLevel, created_at: nowIso }, ...existing].slice(0, 50),
+      }
+      const updatedTrips = state.trips.map((t) => {
+        if (t.id !== tripId) return t
+        const crowdInfo = computeEffectiveTripCrowd(t, updatedReports, Date.now())
+        return {
+          ...t,
+          crowd_level: crowdInfo.level === 'unknown' ? t.crowd_level : crowdInfo.level,
+          effective_crowd: crowdInfo.level,
+          crowd_source: crowdInfo.source,
+          crowd_report_count: crowdInfo.recentReportCount,
+        }
+      })
+      return { crowdReportsByTrip: updatedReports, trips: updatedTrips }
+    })
+
+    return { success: true, rateLimited: false, error: null }
   },
 }))

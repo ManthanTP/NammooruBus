@@ -4,6 +4,7 @@ import { Play, AlertTriangle, Bus, RotateCcw } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { useAuthStore } from '@/store/authStore'
 import { useDataStore } from '@/store/dataStore'
+import { normalizeBusReg } from '@/lib/busNumber'
 import RouteBadge from '@/components/ui/RouteBadge'
 import Button from '@/components/ui/Button'
 import SegmentedControl from '@/components/ui/SegmentedControl'
@@ -105,7 +106,7 @@ export default function DriverStartPage() {
     setErrorMsg(null)
     try {
       const { data, error } = await supabase.rpc('set_my_bus', {
-        p_reg_no: newBusReg.trim().toUpperCase(),
+        p_reg_no: normalizeBusReg(newBusReg),
         p_route_id: newBusRoute || null,
       })
 
@@ -232,7 +233,7 @@ export default function DriverStartPage() {
             )}
           </div>
         ) : (
-          <div className="mt-3 inline-block px-3 py-1 bg-amber-100 text-amber-800 rounded-full text-xs font-bold">
+          <div className="mt-3 inline-block px-3 py-1 bg-amber-soft text-amber-text rounded-full text-xs font-bold">
             No Bus Assigned
           </div>
         )}
@@ -241,11 +242,11 @@ export default function DriverStartPage() {
       {/* 2. Active Trip Notification (if already ongoing) */}
       {activeTrip ? (
         <div className="p-5 bg-surface rounded-[20px] border-2 border-amber-500 shadow-soft space-y-4 text-center">
-          <div className="w-12 h-12 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center mx-auto">
+          <div className="w-12 h-12 rounded-full bg-amber-soft text-amber-text flex items-center justify-center mx-auto">
             <Bus className="w-6 h-6" />
           </div>
           <div>
-            <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-600 bg-amber-100 px-2 py-0.5 rounded-full">
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-text bg-amber-soft px-2 py-0.5 rounded-full">
               Trip in Progress
             </span>
             <h3 className="font-heading font-extrabold text-base text-text mt-1">
@@ -296,8 +297,8 @@ export default function DriverStartPage() {
 
           {/* Add Bus Card if not assigned */}
           {!driverRecord?.bus && (
-            <div className="p-4 bg-amber-100/60 border border-amber-500/30 rounded-[16px] space-y-3">
-              <div className="flex items-center gap-2 text-amber-800">
+            <div className="p-4 bg-amber-soft/70 border border-amber-500/30 rounded-[16px] space-y-3">
+              <div className="flex items-center gap-2 text-amber-text">
                 <AlertTriangle className="w-4 h-4" />
                 <h4 className="text-xs font-bold font-heading">Link Your Bus</h4>
               </div>

@@ -39,7 +39,7 @@ import { useDataStore } from '@/store/dataStore'
 import { useLiveStore } from '@/store/liveStore'
 import ThemeToggle from '@/components/ui/ThemeToggle'
 import LanguageToggle from '@/components/ui/LanguageToggle'
-import RoadRibbon from '@/components/ui/RoadRibbon'
+import LandingRoadScene from '@/components/ui/LandingRoadScene'
 import { PORTFOLIO_URL, GITHUB_URL, APK_URL, APK_VERSION, APK_SIZE } from '@/config/links'
 
 /**
@@ -406,7 +406,7 @@ export default function LandingPage() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="landing-root min-h-screen bg-bg text-text font-body selection:bg-brand selection:text-white flex flex-col relative">
+      <div className="landing-root min-h-screen overflow-x-clip bg-bg text-text font-body selection:bg-brand selection:text-white flex flex-col relative">
         {/* Skip to Content for Keyboard Accessibility */}
         <a
           href="#main-content"
@@ -430,12 +430,12 @@ export default function LandingPage() {
           className={`sticky top-0 z-50 transition-all duration-200 ${scrolled
             ? 'h-15 sm:h-16 shadow-md bg-surface/95 backdrop-blur-md'
             : 'h-18 sm:h-20 shadow-none bg-surface/90 backdrop-blur-md'
-            } border-b border-line px-4 sm:px-6 md:px-8 flex items-center justify-between`}
+            } border-b border-line px-3 sm:px-6 md:px-8 flex items-center justify-between gap-2`}
         >
-          <div className="flex items-center gap-3">
-            <Link to="/" className="flex items-center gap-2.5 select-none group">
+          <div className="flex items-center gap-2 min-w-0">
+            <Link to="/" className="flex items-center gap-2 select-none group min-w-0">
               {/* White-box logo: 40px, radius 12, kept across all themes */}
-              <div className="w-10 h-10 rounded-[12px] bg-white overflow-hidden p-0.5 flex items-center justify-center shadow-xs shrink-0">
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-[12px] bg-white overflow-hidden p-0.5 flex items-center justify-center shadow-xs shrink-0">
                 <img
                   src="/brand/logo-mark.png"
                   alt="Nammooru Bus Logo"
@@ -444,7 +444,7 @@ export default function LandingPage() {
                   height="40"
                 />
               </div>
-              <span className="font-heading text-lg sm:text-xl font-extrabold tracking-tight whitespace-nowrap">
+              <span className="font-heading text-base sm:text-xl font-extrabold tracking-tight whitespace-nowrap truncate">
                 <span className="text-text">Nammooru</span>
                 <span className="text-brand ml-0.5">Bus</span>
               </span>
@@ -484,7 +484,7 @@ export default function LandingPage() {
           </LayoutGroup>
 
           {/* Controls & Actions */}
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             <ThemeToggle />
             <div className="hidden sm:block">
               <LanguageToggle />
@@ -512,7 +512,7 @@ export default function LandingPage() {
 
             <Link
               to="/explore"
-              className="inline-flex items-center justify-center min-h-[38px] px-4 py-1.5 rounded-full text-xs font-heading font-bold on-brand shadow-xs hover:opacity-95 transition active:scale-95"
+              className="inline-flex items-center justify-center min-h-[36px] px-3 sm:px-4 py-1.5 rounded-full text-xs font-heading font-bold on-brand shadow-xs hover:opacity-95 transition active:scale-95 whitespace-nowrap"
               style={{ background: 'var(--grad-brand)', color: 'var(--on-brand)' }}
             >
               <span style={{ color: 'var(--on-brand)' }}>{t('landing.open_app', 'Open app')}</span>
@@ -614,8 +614,8 @@ export default function LandingPage() {
         <main id="main-content" tabIndex="-1" className="flex-1 outline-none">
           {/* 2. Hero Section */}
           <section
-            className="relative overflow-hidden pt-8 pb-20 md:pt-16 md:pb-28 px-4 sm:px-6 md:px-8 on-brand"
-            style={{ background: 'var(--grad-brand)', color: 'var(--on-brand)' }}
+            className="relative overflow-hidden pt-8 pb-28 md:pt-16 md:pb-36 px-4 sm:px-6 md:px-8 text-white"
+            style={{ background: 'var(--grad-brand)' }}
           >
             {/* Parallax N Slabs */}
             <motion.div
@@ -650,7 +650,7 @@ export default function LandingPage() {
                   style={{ backgroundColor: 'rgba(255, 255, 255, 0.12)' }}
                 >
                   <span className="w-2 h-2 rounded-full animate-pulse" style={{ backgroundColor: '#FFB400' }} />
-                  <span className="text-amber text-xs font-extrabold uppercase tracking-wider font-heading on-amber">
+                  <span className="text-xs font-extrabold uppercase tracking-wider font-heading" style={{ color: '#FFD166' }}>
                     {t('landing.city_tag', 'Hubballi-Dharwad')}
                   </span>
                 </motion.div>
@@ -763,7 +763,7 @@ export default function LandingPage() {
                     <span>•</span>
                     <span>{appSize}</span>
                     <span>•</span>
-                    <span className="font-bold text-amber on-amber">Free</span>
+                    <span className="font-bold" style={{ color: '#FFD166' }}>Free</span>
                     <span>•</span>
                     <span>Android 7.0 and above</span>
                   </p>
@@ -849,8 +849,8 @@ export default function LandingPage() {
               </div>
             </div>
 
-            {/* Signature smooth RoadRibbon SVG at bottom with animated draw & traveling dot */}
-            <RoadRibbon animated={true} />
+            {/* Themed animated curved road & moving city bus flowing into stats */}
+            <LandingRoadScene />
           </section>
 
           {/* 3. Live Stats Strip with Count-Up */}
@@ -1018,10 +1018,9 @@ export default function LandingPage() {
                     whileInView={prefersReduced ? {} : { scale: [0.8, 1.1, 1] }}
                     viewport={{ once: true }}
                     transition={{ duration: 0.4 }}
-                    className="w-12 h-12 rounded-full flex items-center justify-center font-heading font-extrabold text-base border border-amber/30"
-                    style={{ backgroundColor: 'rgba(255, 180, 0, 0.18)', color: '#00136E' }}
+                    className="w-12 h-12 rounded-full flex items-center justify-center font-heading font-extrabold text-base border border-amber/30 bg-amber-soft text-amber-text"
                   >
-                    <span style={{ color: '#00136E' }}>1</span>
+                    <span>1</span>
                   </motion.div>
                   <h3 className="font-heading font-bold text-base text-text">
                     {t('landing.step_1_title', 'Pick From and To')}
@@ -1146,8 +1145,8 @@ export default function LandingPage() {
                 className="p-6 bg-surface rounded-[24px] border-2 border-brand shadow-card flex flex-col justify-between gap-6"
               >
                 <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-900 dark:text-amber px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber/15 border border-amber/30">
-                    Drivers
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-text px-2.5 py-1 rounded-full bg-amber-soft border border-amber/30">
+                    {t('landing.role_driver_badge', 'Drivers')}
                   </span>
                   <h3 className="font-heading font-extrabold text-lg text-text mt-3">
                     {t('landing.role_driver_title', 'For Drivers')}
@@ -1157,7 +1156,8 @@ export default function LandingPage() {
                   </p>
                 </div>
                 <Link
-                  to="/register"
+                  to="/driver/signup"
+                  data-testid="landing-driver-signup-cta"
                   className="min-h-[44px] px-4 py-2 rounded-full text-xs font-bold on-brand flex items-center justify-center gap-1.5 transition active:scale-95 shadow-xs"
                   style={{ background: 'var(--grad-brand)', color: 'var(--on-brand)' }}
                 >

@@ -4,6 +4,7 @@ import { supabase } from '@/lib/supabase'
 import { useAuthStore } from '@/store/authStore'
 import { useDataStore } from '@/store/dataStore'
 import { useToastStore, toast } from '@/components/ui/Toast'
+import { normalizeBusReg } from '@/lib/busNumber'
 import RouteBadge from '@/components/ui/RouteBadge'
 import Button from '@/components/ui/Button'
 
@@ -81,7 +82,7 @@ export default function DriverBusPage() {
 
     try {
       const { data, error } = await supabase.rpc('set_my_bus', {
-        p_reg_no: busReg.trim().toUpperCase(),
+        p_reg_no: normalizeBusReg(busReg),
         p_route_id: selectedRouteId || null,
       })
 
@@ -167,7 +168,7 @@ export default function DriverBusPage() {
             )}
           </div>
         ) : (
-          <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-[16px] text-xs text-amber-700 dark:text-amber-300 flex items-center gap-2">
+          <div className="p-4 bg-amber-soft border border-amber-500/30 rounded-[16px] text-xs text-amber-text flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>No bus currently assigned to your driver account. Add your bus below.</span>
           </div>

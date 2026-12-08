@@ -1,6 +1,7 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { Bus, UserCheck, Plus, Edit2, Trash2, RefreshCw, AlertCircle, Phone } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
+import { normalizeBusReg } from '@/lib/busNumber'
 import { useToastStore } from '@/components/ui/Toast'
 import DataTable from '../components/DataTable'
 import ConfirmDialog from '../components/ConfirmDialog'
@@ -88,14 +89,51 @@ export default function AdminFleetPage() {
     setBusModalOpen(true)
   }
 
+  const duplicateGroups = useMemo(() => {
+    const groups = {}
+    for (const b of buses) {
+      const norm = normalizeBusReg(b.reg_no_normalized || b.reg_no)
+      if (!norm) continue
+      if (!groups[norm]) groups[norm] = []
+      groups[norm].push(b)
+    }
+    return Object.entries(groups)
+      .filter(([, list]) => list.length > 1)
+      .map(([norm, list]) => ({ normalized: norm, list }))
+  }, [buses])
+
+  const handleMergeDuplicate = async (keepBus, removeBus) => {
+    try {
+      const { error } = await supabase.rpc('admin_merge_duplicate_buses', {
+        p_keep_bus_id: keepBus.id,
+        p_remove_bus_id: removeBus.id,
+      })
+      if (error) throw error
+      addToast({ message: `Merged duplicate ${removeBus.reg_no} into ${keepBus.reg_no}`, type: 'success' })
+      fetchData()
+    } catch (err) {
+      addToast({ message: `Failed to merge duplicate: ${err.message}`, type: 'error' })
+    }
+  }
+
   const handleSaveBus = async (e) => {
     e.preventDefault()
-    if (!busForm.reg_no.trim()) return
+    const normalized = normalizeBusReg(busForm.reg_no)
+    if (!normalized) return
+
+    const conflicting = buses.find(
+      (b) => normalizeBusReg(b.reg_no_normalized || b.reg_no) === normalized && b.id !== editingBus?.id
+    )
+    if (conflicting) {
+      addToast({ message: `Bus ${normalized} already exists (${conflicting.reg_no}).`, type: 'error' })
+      return
+    }
 
     setSaving(true)
     try {
       const payload = {
-        reg_no: busForm.reg_no.trim().toUpperCase(),
+        reg_no: normalized,
+        reg_no_normalized: normalized,
         route_id: busForm.route_id || null,
         active: busForm.active,
       }
@@ -352,18 +390,54 @@ export default function AdminFleetPage() {
 
       {/* Content based on tab */}
       {activeTab === 'buses' ? (
-        <DataTable
-          columns={busColumns}
-          data={buses}
-          searchKey={(row, q) =>
-            row.reg_no?.toLowerCase().includes(q) ||
-            row.routes?.code?.toLowerCase().includes(q) ||
+        <div className="space-y-4">
+          {duplicateGroups.length > 0 && (
+            <div className="p-4 rounded-[16px] bg-amber-soft border border-amber-500/40 space-y-2">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-amber-text">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>Duplicate Bus Registrations Detected ({duplicateGroups.length}) — Merge to enforce unique vehicle numbers</span>
+              </div>
+              <div className="space-y-2">
+                {duplicateGroups.map(({ normalized, list }) => {
+                  const primary = list.find((b) => b.driver_id) || list[0]
+                  const others = list.filter((b) => b.id !== primary.id)
+                  return (
+                    <div key={normalized} className="p-2.5 bg-surface rounded-[12px] border border-line flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div>
+                        <span className="font-mono font-bold text-text">{normalized}</span>
+                        <span className="text-muted ml-2">({list.map((b) => b.reg_no).join(' / ')})</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {others.map((dup) => (
+                          <button
+                            key={dup.id}
+                            type="button"
+                            onClick={() => handleMergeDuplicate(primary, dup)}
+                            className="px-2.5 py-1 rounded-input bg-brand text-white text-[11px] font-bold hover:opacity-90"
+                          >
+                            Merge {dup.reg_no} into {primary.reg_no}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+          <DataTable
+            columns={busColumns}
+            data={buses}
+            searchKey={(row, q) =>
+              row.reg_no?.toLowerCase().includes(q) ||
+              row.routes?.code?.toLowerCase().includes(q) ||
             row.routes?.name_en?.toLowerCase().includes(q)
           }
           searchPlaceholder="Search buses by registration number or route..."
           pageSize={10}
           emptyMessage="No buses registered. Click 'Register Bus' to add one."
-        />
+          />
+        </div>
       ) : (
         <DataTable
           columns={driverColumns}

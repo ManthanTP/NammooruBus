@@ -1,7 +1,7 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ShieldAlert, Lock, AlertCircle, KeyRound, Eye, EyeOff } from 'lucide-react'
+import { ShieldAlert, Lock, AlertCircle, Eye, EyeOff } from 'lucide-react'
 import { useAuthStore } from '@/store/authStore'
 import LanguageToggle from '@/components/ui/LanguageToggle'
 import Button from '@/components/ui/Button'
@@ -13,14 +13,16 @@ const LOCKOUT_DURATION_MS = 60 * 1000
 export default function AdminLoginPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const { signIn } = useAuthStore()
+  const { signIn, signOut } = useAuthStore()
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [secretKey, setSecretKey] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [errorMessage, setErrorMessage] = useState(null)
+  const [errorField, setErrorField] = useState(null)
   const [loading, setLoading] = useState(false)
+  const emailRef = useRef(null)
+  const passwordRef = useRef(null)
   const [attempts, setAttempts] = useState(() => {
     return parseInt(sessionStorage.getItem('nb_admin_attempts') || '0', 10)
   })
@@ -51,10 +53,12 @@ export default function AdminLoginPage() {
     return () => clearInterval(timer)
   }, [lockoutUntil])
 
-  const handleFailedAttempt = () => {
+  const handleFailedAttempt = (customMessage = null, targetField = 'password') => {
     const newAttempts = attempts + 1
     setAttempts(newAttempts)
     sessionStorage.setItem('nb_admin_attempts', newAttempts.toString())
+    setPassword('')
+    setErrorField(targetField)
 
     if (newAttempts >= MAX_ATTEMPTS) {
       const lockUntil = Date.now() + LOCKOUT_DURATION_MS
@@ -62,35 +66,59 @@ export default function AdminLoginPage() {
       sessionStorage.setItem('nb_admin_lockout', lockUntil.toString())
       setErrorMessage(t('auth.admin_locked_out', { seconds: 60 }))
     } else {
-      setErrorMessage(`Invalid credentials. ${MAX_ATTEMPTS - newAttempts} attempt(s) remaining.`)
+      const remaining = MAX_ATTEMPTS - newAttempts
+      setErrorMessage(
+        customMessage ||
+          t('auth.admin_invalid_attempts', {
+            count: remaining,
+            defaultValue: `Incorrect email or password. ${remaining} attempt(s) remaining.`,
+          })
+      )
+      setTimeout(() => {
+        if (targetField === 'email') emailRef.current?.focus()
+        else passwordRef.current?.focus()
+      }, 0)
     }
   }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
     setErrorMessage(null)
+    setErrorField(null)
 
-    if (remainingSeconds > 0) {
+    if (remainingSeconds > 0 || loading) {
       return
     }
 
-    const expectedSecret = import.meta.env.VITE_ADMIN_SECRET_KEY || 'nammooru-admin-secret-2026'
-    if (secretKey.trim() !== expectedSecret.trim()) {
-      handleFailedAttempt()
+    if (!email.trim()) {
+      setErrorField('email')
+      setErrorMessage(t('auth.errors.email_required', 'Please enter your email address.'))
+      emailRef.current?.focus()
+      return
+    }
+
+    if (!password) {
+      setErrorField('password')
+      setErrorMessage(t('auth.errors.password_required', 'Please enter your password.'))
+      passwordRef.current?.focus()
       return
     }
 
     setLoading(true)
-    const { profile, error } = await signIn(email, password)
+    const { profile, error } = await signIn(email.trim(), password)
     setLoading(false)
 
     if (error || !profile) {
-      handleFailedAttempt()
+      handleFailedAttempt(null, 'password')
       return
     }
 
     if (profile.role !== 'admin') {
-      handleFailedAttempt()
+      await signOut()
+      handleFailedAttempt(
+        t('auth.errors.admin_role_required', 'This account does not have administrator access.'),
+        'email'
+      )
       return
     }
 
@@ -144,82 +172,84 @@ export default function AdminLoginPage() {
           <div className="space-y-1">
             <h2 className="font-heading font-extrabold text-xl text-text flex items-center gap-2">
               <Lock className="w-5 h-5 text-brand" />
-              <span>Admin Sign In</span>
+              <span>{t('auth.admin_sign_in', 'Admin Sign In')}</span>
             </h2>
             <p className="text-xs text-muted">
-              Enter your administrative credentials and security key
+              {t('auth.admin_sign_in_desc', 'Sign in with your administrator email and password')}
             </p>
           </div>
 
           {isLocked && (
-            <div className="p-3 bg-danger/10 border border-danger/20 rounded-input text-xs text-danger font-medium flex items-center gap-2">
+            <div role="alert" className="p-3 bg-danger/10 border border-danger/20 rounded-input text-xs text-danger font-medium flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{t('auth.admin_locked_out', { seconds: remainingSeconds })}</span>
             </div>
           )}
 
           {errorMessage && !isLocked && (
-            <div className="p-3 bg-danger/10 border border-danger/20 rounded-input text-xs text-danger font-medium flex items-center gap-2">
+            <div role="alert" className="p-3 bg-danger/10 border border-danger/20 rounded-input text-xs text-danger font-medium flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{errorMessage}</span>
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
             <div>
-              <label className="block text-xs font-bold text-text mb-1">
+              <label htmlFor="admin-email" className="block text-xs font-bold text-text mb-1">
                 {t('auth.email_label')}
               </label>
               <input
+                ref={emailRef}
+                id="admin-email"
                 type="email"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value)
+                  if (errorMessage) setErrorMessage(null)
+                  if (errorField === 'email') setErrorField(null)
+                }}
                 placeholder={t('auth.email_placeholder')}
                 required
                 disabled={isLocked}
-                className="w-full h-12 px-3.5 bg-surface-2 border border-line rounded-input text-sm text-text placeholder:text-muted focus:outline-none focus:border-brand transition disabled:opacity-50"
+                aria-invalid={errorField === 'email'}
+                className={`w-full h-12 px-3.5 bg-surface-2 border rounded-input text-sm text-text placeholder:text-muted focus:outline-none transition disabled:opacity-50 ${
+                  errorField === 'email' ? 'border-danger focus:border-danger' : 'border-line focus:border-brand'
+                }`}
               />
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-text mb-1">
+              <label htmlFor="admin-password" className="block text-xs font-bold text-text mb-1">
                 {t('auth.password_label')}
               </label>
               <div className="relative">
                 <input
+                  ref={passwordRef}
+                  id="admin-password"
                   type={showPassword ? 'text' : 'password'}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Admin password"
+                  onChange={(e) => {
+                    setPassword(e.target.value)
+                    if (errorMessage) setErrorMessage(null)
+                    if (errorField === 'password') setErrorField(null)
+                  }}
+                  placeholder={t('auth.password_placeholder', 'Password')}
                   required
                   disabled={isLocked}
-                  className="w-full h-12 px-3.5 pr-11 bg-surface-2 border border-line rounded-input text-sm text-text placeholder:text-muted focus:outline-none focus:border-brand transition disabled:opacity-50"
+                  aria-invalid={errorField === 'password'}
+                  className={`w-full h-12 px-3.5 pr-11 bg-surface-2 border rounded-input text-sm text-text placeholder:text-muted focus:outline-none transition disabled:opacity-50 ${
+                    errorField === 'password' ? 'border-danger focus:border-danger' : 'border-line focus:border-brand'
+                  }`}
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-muted hover:text-text transition p-1"
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-label={showPassword ? t('auth.hide_password', 'Hide password') : t('auth.show_password', 'Show password')}
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-text mb-1 flex items-center gap-1.5">
-                <KeyRound className="w-3.5 h-3.5 text-muted" />
-                <span>{t('auth.admin_secret_label')}</span>
-              </label>
-              <input
-                type="password"
-                value={secretKey}
-                onChange={(e) => setSecretKey(e.target.value)}
-                placeholder={t('auth.admin_secret_placeholder')}
-                required
-                disabled={isLocked}
-                className="w-full h-12 px-3.5 bg-surface-2 border border-line rounded-input text-sm text-text placeholder:text-muted focus:outline-none focus:border-brand transition disabled:opacity-50"
-              />
             </div>
 
             <Button
@@ -227,9 +257,16 @@ export default function AdminLoginPage() {
               variant="primary"
               size="lg"
               disabled={isLocked || loading}
-              className="w-full mt-2"
+              className="w-full mt-2 flex items-center justify-center gap-2"
             >
-              {loading ? t('common.loading') : isLocked ? `Locked (${remainingSeconds}s)` : t('auth.login_action')}
+              {loading && <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />}
+              <span>
+                {loading
+                  ? t('auth.signing_in', 'Signing in...')
+                  : isLocked
+                    ? t('auth.locked_seconds', { seconds: remainingSeconds, defaultValue: `Locked (${remainingSeconds}s)` })
+                    : t('auth.login_action')}
+              </span>
             </Button>
           </form>
         </div>

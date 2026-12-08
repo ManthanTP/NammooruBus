@@ -122,14 +122,14 @@ export default function AdminAlertsPage() {
         )
       case 'diversion':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-warning/15 text-warning">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-soft text-amber-text">
             <AlertTriangle className="w-3 h-3" />
             <span>Diversion</span>
           </span>
         )
       case 'delay':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-warning/15 text-warning">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-soft text-amber-text">
             <Clock className="w-3 h-3" />
             <span>Heavy Delay</span>
           </span>
@@ -208,7 +208,7 @@ export default function AdminAlertsPage() {
               <button
                 type="button"
                 onClick={() => handleExpireNow(row)}
-                className="px-2.5 py-1 text-xs font-bold text-warning hover:bg-warning/10 rounded-input transition"
+                className="px-2.5 py-1 text-xs font-bold text-amber-text hover:bg-amber-soft rounded-input transition"
                 title="Expire immediately"
               >
                 Expire Now

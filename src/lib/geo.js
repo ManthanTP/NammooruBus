@@ -129,3 +129,108 @@ export function kmAlongRoute(orderedRouteStops, stopIndex) {
   }
   return total
 }
+
+/**
+ * Normalizes a route geometry (array of [lat, lng], [{lat, lng}], or GeoJSON LineString)
+ * into an array of [lat, lng] numeric pairs.
+ */
+export function normalizePolylineCoords(geometry) {
+  if (!geometry) return []
+  let raw = geometry
+  if (geometry?.coordinates && Array.isArray(geometry.coordinates)) {
+    raw = geometry.coordinates.map(([lng, lat]) => [lat, lng])
+  }
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map((pt) => {
+      if (Array.isArray(pt) && pt.length >= 2) {
+        const lat = Number(pt[0])
+        const lng = Number(pt[1])
+        return Number.isFinite(lat) && Number.isFinite(lng) ? [lat, lng] : null
+      }
+      if (pt && typeof pt === 'object') {
+        const lat = Number(pt.lat)
+        const lng = Number(pt.lng)
+        return Number.isFinite(lat) && Number.isFinite(lng) ? [lat, lng] : null
+      }
+      return null
+    })
+    .filter(Boolean)
+}
+
+/**
+ * Splits a route polyline ([lat, lng][]) at the nearest point to `point`,
+ * oriented along travel `direction` (0 = forward, 1 = reverse).
+ * Returns { coveredPath, remainingPath, projectedPoint, segmentIndex, kmAlongRoute, totalKm }.
+ */
+export function splitPolylineAtPoint(geometry, point, direction = 0) {
+  const coords = normalizePolylineCoords(geometry)
+  if (coords.length < 2) {
+    return {
+      coveredPath: [],
+      remainingPath: coords,
+      projectedPoint: coords[0] || null,
+      segmentIndex: 0,
+      kmAlongRoute: 0,
+      totalKm: 0,
+    }
+  }
+
+  const directed = direction === 1 ? [...coords].reverse() : coords
+  const pLat = Number(point?.lat)
+  const pLng = Number(point?.lng)
+  if (!Number.isFinite(pLat) || !Number.isFinite(pLng)) {
+    return {
+      coveredPath: [],
+      remainingPath: directed,
+      projectedPoint: directed[0],
+      segmentIndex: 0,
+      kmAlongRoute: 0,
+      totalKm: 0,
+    }
+  }
+
+  const objLine = directed.map(([lat, lng]) => ({ lat, lng }))
+  const proj = projectPointOnPolyline({ lat: pLat, lng: pLng }, objLine)
+  const segIdx = Math.max(0, Math.min(directed.length - 2, proj.segmentIndex))
+  const splitCoord = proj.point ? [proj.point.lat, proj.point.lng] : directed[segIdx]
+
+  let totalKm = 0
+  for (let i = 0; i < directed.length - 1; i++) {
+    totalKm += haversine(directed[i][0], directed[i][1], directed[i + 1][0], directed[i + 1][1])
+  }
+
+  const coveredPath = [...directed.slice(0, segIdx + 1), splitCoord]
+  const remainingPath = [splitCoord, ...directed.slice(segIdx + 1)]
+
+  return {
+    coveredPath,
+    remainingPath,
+    projectedPoint: splitCoord,
+    segmentIndex: segIdx,
+    kmAlongRoute: Number.isFinite(proj.kmAlongRoute) ? proj.kmAlongRoute : 0,
+    totalKm: Number.isFinite(totalKm) ? totalKm : 0,
+  }
+}
+
+/**
+ * Computes walking time at 4.8 km/h (80 m/min), rounded up.
+ * Returns { distanceMeters, walkMinutes, isUnder100m }.
+ */
+export function computeWalkTime(fromPos, toPos) {
+  const fLat = Number(fromPos?.lat)
+  const fLng = Number(fromPos?.lng)
+  const tLat = Number(toPos?.lat)
+  const tLng = Number(toPos?.lng)
+  if (![fLat, fLng, tLat, tLng].every(Number.isFinite)) {
+    return null
+  }
+  const distKm = haversine(fLat, fLng, tLat, tLng)
+  const distanceMeters = Math.max(0, Math.round(distKm * 1000))
+  const walkMinutes = Math.max(1, Math.ceil(distanceMeters / 80))
+  return {
+    distanceMeters,
+    walkMinutes,
+    isUnder100m: distanceMeters < 100,
+  }
+}
