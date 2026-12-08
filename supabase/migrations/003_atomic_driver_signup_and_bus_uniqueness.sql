@@ -2,6 +2,11 @@
 -- Migration 003: Normalized Unique Bus Registration + Atomic Driver Sign-Up
 -- ============================================================================
 -- Idempotent migration. Run in Supabase SQL Editor AFTER 001 and 002.
+-- Schema alignment:
+--   - buses(id, reg_no, route_id, active)
+--   - drivers(id, profile_id, bus_id, phone)
+--   - trips(id, bus_id, driver_id -> drivers.id, ...)
+--   - audit_logs(actor_id, action, entity, entity_id)
 -- Does NOT auto-delete any existing buses or accounts.
 -- If duplicate normalized bus registration numbers already exist, surfaces them
 -- in public.admin_duplicate_buses so admins can review and merge them cleanly.
@@ -46,22 +51,25 @@ WHERE reg_no_normalized IS NULL
 -- Admin review view for duplicate normalized bus registrations
 CREATE OR REPLACE VIEW public.admin_duplicate_buses AS
 SELECT
-  reg_no_normalized,
+  b.reg_no_normalized,
   count(*) AS duplicate_count,
   jsonb_agg(
     jsonb_build_object(
       'id', b.id,
       'reg_no', b.reg_no,
-      'driver_id', b.driver_id,
       'route_id', b.route_id,
-      'is_active', b.is_active,
-      'created_at', b.created_at
-    ) ORDER BY (b.driver_id IS NOT NULL) DESC, b.created_at ASC
+      'active', b.active,
+      'driver_id', d.id,
+      'driver_profile_id', d.profile_id,
+      'driver_name', p.full_name
+    ) ORDER BY (d.id IS NOT NULL) DESC, b.id ASC
   ) AS buses
 FROM public.buses b
-WHERE reg_no_normalized IS NOT NULL
-  AND length(reg_no_normalized) > 0
-GROUP BY reg_no_normalized
+LEFT JOIN public.drivers d ON d.bus_id = b.id
+LEFT JOIN public.profiles p ON p.id = d.profile_id
+WHERE b.reg_no_normalized IS NOT NULL
+  AND length(b.reg_no_normalized) > 0
+GROUP BY b.reg_no_normalized
 HAVING count(*) > 1;
 
 -- Enforce unique normalized index ONLY when no duplicates exist yet
@@ -90,6 +98,7 @@ AS $$
 DECLARE
   v_keep public.buses%ROWTYPE;
   v_remove public.buses%ROWTYPE;
+  v_keep_has_driver boolean := false;
   v_dup_left integer := 0;
 BEGIN
   IF auth.uid() IS NULL OR NOT public.is_admin() THEN
@@ -107,10 +116,15 @@ BEGIN
     RAISE EXCEPTION 'Bus record not found';
   END IF;
 
-  -- Preserve driver/route on kept row if missing
-  IF v_keep.driver_id IS NULL AND v_remove.driver_id IS NOT NULL THEN
-    UPDATE public.buses SET driver_id = v_remove.driver_id WHERE id = p_keep_bus_id;
+  SELECT EXISTS(SELECT 1 FROM public.drivers WHERE bus_id = p_keep_bus_id)
+  INTO v_keep_has_driver;
+
+  IF NOT v_keep_has_driver THEN
+    UPDATE public.drivers SET bus_id = p_keep_bus_id WHERE bus_id = p_remove_bus_id;
+  ELSE
+    UPDATE public.drivers SET bus_id = NULL WHERE bus_id = p_remove_bus_id;
   END IF;
+
   IF v_keep.route_id IS NULL AND v_remove.route_id IS NOT NULL THEN
     UPDATE public.buses SET route_id = v_remove.route_id WHERE id = p_keep_bus_id;
   END IF;
@@ -120,26 +134,21 @@ BEGIN
   SET bus_id = p_keep_bus_id
   WHERE bus_id = p_remove_bus_id;
 
-  -- Clear driver reference and delete duplicate
+  -- Delete duplicate bus
   DELETE FROM public.buses WHERE id = p_remove_bus_id;
 
-  -- Try enforcing unique index if no duplicates remain
+  -- Activate unique index if all duplicates are now resolved
   SELECT count(*) INTO v_dup_left FROM public.admin_duplicate_buses;
   IF v_dup_left = 0 THEN
     EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS idx_buses_reg_no_normalized_unique ON public.buses (reg_no_normalized) WHERE reg_no_normalized IS NOT NULL AND length(reg_no_normalized) > 0';
   END IF;
 
-  INSERT INTO public.audit_logs (actor_id, action, target_table, target_id, details)
+  INSERT INTO public.audit_logs (actor_id, action, entity, entity_id)
   VALUES (
     auth.uid(),
-    'admin_merge_duplicate_buses',
+    'MERGE_DUPLICATE_BUSES',
     'buses',
-    p_keep_bus_id,
-    jsonb_build_object(
-      'kept_bus_id', p_keep_bus_id,
-      'removed_bus_id', p_remove_bus_id,
-      'reg_no_normalized', v_keep.reg_no_normalized
-    )
+    p_keep_bus_id::text
   );
 
   RETURN jsonb_build_object('ok', true, 'duplicates_remaining', v_dup_left);
@@ -173,17 +182,18 @@ BEGIN
     b.id,
     b.reg_no,
     b.reg_no_normalized,
-    b.driver_id,
     b.route_id,
     r.code AS route_code,
     r.name_en AS route_name_en,
+    d.profile_id AS owner_profile_id,
     p.full_name AS driver_name
   INTO v_bus
   FROM public.buses b
   LEFT JOIN public.routes r ON r.id = b.route_id
-  LEFT JOIN public.profiles p ON p.id = b.driver_id
+  LEFT JOIN public.drivers d ON d.bus_id = b.id
+  LEFT JOIN public.profiles p ON p.id = d.profile_id
   WHERE b.reg_no_normalized = v_norm
-  ORDER BY (b.driver_id IS NOT NULL) DESC, b.created_at ASC
+  ORDER BY (d.id IS NOT NULL) DESC, b.id ASC
   LIMIT 1;
 
   IF v_bus.id IS NULL THEN
@@ -195,9 +205,9 @@ BEGIN
     );
   END IF;
 
-  IF v_bus.driver_id IS NULL OR (p_exclude_driver_id IS NOT NULL AND v_bus.driver_id = p_exclude_driver_id) THEN
+  IF v_bus.owner_profile_id IS NULL OR (p_exclude_driver_id IS NOT NULL AND v_bus.owner_profile_id = p_exclude_driver_id) THEN
     RETURN jsonb_build_object(
-      'status', CASE WHEN v_bus.driver_id IS NULL THEN 'unassigned' ELSE 'owned_by_self' END,
+      'status', CASE WHEN v_bus.owner_profile_id IS NULL THEN 'unassigned' ELSE 'owned_by_self' END,
       'normalized', v_norm,
       'bus', jsonb_build_object(
         'id', v_bus.id,
@@ -234,7 +244,71 @@ $$;
 
 GRANT EXECUTE ON FUNCTION public.check_bus_availability(text, uuid) TO anon, authenticated;
 
--- 3. Atomic Driver Sign-Up Precheck, Completion & Rollback -------------------
+-- 3. Update set_my_bus to use normalized matching & write reg_no_normalized
+DROP FUNCTION IF EXISTS public.set_my_bus(text, uuid);
+CREATE OR REPLACE FUNCTION public.set_my_bus(
+  p_reg_no text,
+  p_route_id uuid DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth
+AS $$
+DECLARE
+  v_user_id uuid;
+  v_norm_reg text;
+  v_bus_id uuid;
+  v_assigned_driver_profile uuid;
+BEGIN
+  v_user_id := auth.uid();
+  IF v_user_id IS NULL THEN
+    RETURN jsonb_build_object('status', 'login_required');
+  END IF;
+
+  v_norm_reg := public.normalize_bus_reg(p_reg_no);
+  IF length(v_norm_reg) = 0 THEN
+    RETURN jsonb_build_object('status', 'bus_required');
+  END IF;
+
+  SELECT id INTO v_bus_id
+  FROM public.buses
+  WHERE reg_no_normalized = v_norm_reg
+  LIMIT 1;
+
+  IF v_bus_id IS NOT NULL THEN
+    SELECT profile_id INTO v_assigned_driver_profile
+    FROM public.drivers
+    WHERE bus_id = v_bus_id AND profile_id <> v_user_id
+    LIMIT 1;
+
+    IF v_assigned_driver_profile IS NOT NULL THEN
+      RETURN jsonb_build_object('status', 'bus_taken', 'message', 'This bus registration is already assigned to another driver.');
+    END IF;
+
+    IF p_route_id IS NOT NULL THEN
+      UPDATE public.buses
+      SET route_id = coalesce(route_id, p_route_id)
+      WHERE id = v_bus_id;
+    END IF;
+  ELSE
+    INSERT INTO public.buses (reg_no, reg_no_normalized, route_id, active)
+    VALUES (v_norm_reg, v_norm_reg, p_route_id, true)
+    RETURNING id INTO v_bus_id;
+  END IF;
+
+  INSERT INTO public.drivers (profile_id, bus_id)
+  VALUES (v_user_id, v_bus_id)
+  ON CONFLICT (profile_id) DO UPDATE
+  SET bus_id = v_bus_id;
+
+  RETURN jsonb_build_object('status', 'ok', 'bus_id', v_bus_id, 'reg_no', v_norm_reg);
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.set_my_bus(text, uuid) TO authenticated;
+
+-- 4. Atomic Driver Sign-Up Precheck, Completion & Rollback -------------------
 CREATE TABLE IF NOT EXISTS public.driver_signup_precheck_attempts (
   email_key text PRIMARY KEY,
   failed_attempts integer NOT NULL DEFAULT 0,
@@ -280,7 +354,7 @@ DECLARE
   v_locked_until timestamptz;
   v_failed integer := 0;
   v_now timestamptz := now();
-  v_taken_bus record;
+  v_taken_driver_id uuid;
   v_token uuid;
 BEGIN
   IF length(v_email_key) < 3 OR position('@' IN v_email_key) = 0 THEN
@@ -340,15 +414,15 @@ BEGIN
   -- Valid key -> reset failure counter
   DELETE FROM public.driver_signup_precheck_attempts WHERE email_key = v_email_key;
 
-  -- Ensure normalized bus is not already owned by another driver
-  SELECT id, driver_id
-  INTO v_taken_bus
-  FROM public.buses
-  WHERE reg_no_normalized = v_norm_bus
-    AND driver_id IS NOT NULL
+  -- Ensure normalized bus is not already owned by another driver (via drivers.bus_id)
+  SELECT d.id
+  INTO v_taken_driver_id
+  FROM public.buses b
+  JOIN public.drivers d ON d.bus_id = b.id
+  WHERE b.reg_no_normalized = v_norm_bus
   LIMIT 1;
 
-  IF v_taken_bus.id IS NOT NULL THEN
+  IF v_taken_driver_id IS NOT NULL THEN
     RETURN jsonb_build_object(
       'ok', false,
       'code', 'bus_taken',
@@ -396,7 +470,9 @@ DECLARE
   v_user_email text;
   v_user_created timestamptz;
   v_existing_bus public.buses%ROWTYPE;
+  v_owner_profile uuid;
   v_bus_id uuid;
+  v_phone text;
 BEGIN
   IF p_token IS NULL THEN
     RAISE EXCEPTION 'Missing verification token';
@@ -419,7 +495,6 @@ BEGIN
     RAISE EXCEPTION 'Driver verification token expired';
   END IF;
 
-  -- Determine user id safely
   IF auth.uid() IS NOT NULL THEN
     v_target_uid := auth.uid();
   ELSIF p_user_id IS NOT NULL THEN
@@ -437,72 +512,74 @@ BEGIN
     RAISE EXCEPTION 'Token email mismatch';
   END IF;
 
-  -- When email confirmation left auth.uid() null, only allow brand-new signup within 10 minutes
   IF auth.uid() IS NULL AND v_user_created < now() - interval '10 minutes' THEN
     RAISE EXCEPTION 'Verification window expired; sign in and contact admin';
   END IF;
 
-  -- Re-check bus availability inside transaction
-  SELECT * INTO v_existing_bus
-  FROM public.buses
-  WHERE reg_no_normalized = v_tok.bus_reg_normalized
-  ORDER BY (driver_id IS NOT NULL) DESC, created_at ASC
+  v_phone := coalesce(nullif(trim(coalesce(p_phone, '')), ''), v_tok.phone);
+
+  -- Re-check bus & owner inside transaction
+  SELECT b.*
+  INTO v_existing_bus
+  FROM public.buses b
+  WHERE b.reg_no_normalized = v_tok.bus_reg_normalized
+  ORDER BY b.id ASC
   LIMIT 1
   FOR UPDATE;
 
-  IF v_existing_bus.id IS NOT NULL AND v_existing_bus.driver_id IS NOT NULL AND v_existing_bus.driver_id <> v_target_uid THEN
-    RAISE EXCEPTION 'Bus registration number is already assigned to another driver';
+  IF v_existing_bus.id IS NOT NULL THEN
+    SELECT d.profile_id INTO v_owner_profile
+    FROM public.drivers d
+    WHERE d.bus_id = v_existing_bus.id
+    LIMIT 1;
+
+    IF v_owner_profile IS NOT NULL AND v_owner_profile <> v_target_uid THEN
+      RAISE EXCEPTION 'Bus registration number is already assigned to another driver';
+    END IF;
+
+    UPDATE public.buses
+    SET reg_no = v_tok.bus_reg_normalized,
+        reg_no_normalized = v_tok.bus_reg_normalized,
+        route_id = coalesce(v_tok.route_id, route_id),
+        active = true
+    WHERE id = v_existing_bus.id
+    RETURNING id INTO v_bus_id;
+  ELSE
+    INSERT INTO public.buses (reg_no, reg_no_normalized, route_id, active)
+    VALUES (v_tok.bus_reg_normalized, v_tok.bus_reg_normalized, v_tok.route_id, true)
+    RETURNING id INTO v_bus_id;
   END IF;
 
   -- Ensure profile exists and promote to driver
-  INSERT INTO public.profiles (id, full_name, phone, role, updated_at)
+  INSERT INTO public.profiles (id, full_name, phone, role)
   VALUES (
     v_target_uid,
     coalesce(nullif(trim(coalesce(p_full_name, '')), ''), v_tok.full_name, 'Driver'),
-    coalesce(nullif(trim(coalesce(p_phone, '')), ''), v_tok.phone),
-    'driver',
-    now()
+    v_phone,
+    'driver'
   )
   ON CONFLICT (id) DO UPDATE
   SET role = 'driver',
       full_name = coalesce(nullif(trim(coalesce(p_full_name, '')), ''), v_tok.full_name, public.profiles.full_name),
-      phone = coalesce(nullif(trim(coalesce(p_phone, '')), ''), v_tok.phone, public.profiles.phone),
-      updated_at = now();
+      phone = coalesce(v_phone, public.profiles.phone);
 
-  -- Maintain legacy drivers table if present
-  IF to_regclass('public.drivers') IS NOT NULL THEN
-    INSERT INTO public.drivers (profile_id)
-    VALUES (v_target_uid)
-    ON CONFLICT (profile_id) DO NOTHING;
-  END IF;
-
-  -- Claim existing unassigned bus OR insert normalized bus
-  IF v_existing_bus.id IS NOT NULL THEN
-    UPDATE public.buses
-    SET driver_id = v_target_uid,
-        reg_no = v_tok.bus_reg_normalized,
-        reg_no_normalized = v_tok.bus_reg_normalized,
-        route_id = coalesce(v_tok.route_id, route_id),
-        is_active = true
-    WHERE id = v_existing_bus.id
-    RETURNING id INTO v_bus_id;
-  ELSE
-    INSERT INTO public.buses (reg_no, reg_no_normalized, driver_id, route_id, is_active)
-    VALUES (v_tok.bus_reg_normalized, v_tok.bus_reg_normalized, v_target_uid, v_tok.route_id, true)
-    RETURNING id INTO v_bus_id;
-  END IF;
+  -- Upsert drivers record with linked bus_id & phone
+  INSERT INTO public.drivers (profile_id, bus_id, phone)
+  VALUES (v_target_uid, v_bus_id, v_phone)
+  ON CONFLICT (profile_id) DO UPDATE
+  SET bus_id = v_bus_id,
+      phone = coalesce(v_phone, public.drivers.phone);
 
   UPDATE public.driver_signup_tokens
   SET used_at = now()
   WHERE token = p_token;
 
-  INSERT INTO public.audit_logs (actor_id, action, target_table, target_id, details)
+  INSERT INTO public.audit_logs (actor_id, action, entity, entity_id)
   VALUES (
     v_target_uid,
-    'complete_driver_signup',
+    'COMPLETE_DRIVER_SIGNUP',
     'buses',
-    v_bus_id,
-    jsonb_build_object('reg_no_normalized', v_tok.bus_reg_normalized, 'route_id', v_tok.route_id)
+    v_bus_id::text
   );
 
   RETURN jsonb_build_object('ok', true, 'bus_id', v_bus_id, 'reg_no', v_tok.bus_reg_normalized);
@@ -553,7 +630,12 @@ BEGIN
     RETURN false;
   END IF;
 
-  SELECT count(*) INTO v_trip_count FROM public.trips WHERE driver_id = v_target_uid;
+  SELECT count(*)
+  INTO v_trip_count
+  FROM public.trips t
+  JOIN public.drivers d ON d.id = t.driver_id
+  WHERE d.profile_id = v_target_uid;
+
   IF v_trip_count > 0 THEN
     RETURN false;
   END IF;
@@ -566,7 +648,7 @@ $$;
 
 GRANT EXECUTE ON FUNCTION public.rollback_unverified_driver_signup(uuid, uuid) TO anon, authenticated;
 
--- 4. Orphaned Driver Sign-Up Audit View (Read-only Review, Never Auto-Delete)
+-- 5. Orphaned Driver Sign-Up Audit View (Read-only Review, Never Auto-Delete)
 CREATE OR REPLACE VIEW public.admin_orphaned_driver_signups AS
 SELECT
   u.id AS user_id,
@@ -580,6 +662,11 @@ FROM auth.users u
 JOIN public.profiles p ON p.id = u.id
 WHERE p.role = 'passenger'
   AND coalesce(u.raw_user_meta_data ->> 'signup_intent', '') = 'driver'
-  AND NOT EXISTS (SELECT 1 FROM public.trips t WHERE t.driver_id = u.id)
+  AND NOT EXISTS (
+    SELECT 1
+    FROM public.trips t
+    JOIN public.drivers d ON d.id = t.driver_id
+    WHERE d.profile_id = u.id
+  )
   AND NOT EXISTS (SELECT 1 FROM public.saved_trips s WHERE s.user_id = u.id)
   AND NOT EXISTS (SELECT 1 FROM public.complaints c WHERE c.user_id = u.id);

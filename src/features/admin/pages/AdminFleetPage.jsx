@@ -399,7 +399,7 @@ export default function AdminFleetPage() {
               </div>
               <div className="space-y-2">
                 {duplicateGroups.map(({ normalized, list }) => {
-                  const primary = list.find((b) => b.driver_id) || list[0]
+                  const primary = list.find((b) => drivers.some((d) => d.bus_id === b.id)) || list[0]
                   const others = list.filter((b) => b.id !== primary.id)
                   return (
                     <div key={normalized} className="p-2.5 bg-surface rounded-[12px] border border-line flex flex-wrap items-center justify-between gap-2 text-xs">
