@@ -5,6 +5,7 @@
     "releasedAt": "2026-12-09",
     "apkUrl": "/downloads/nammooru-bus.apk",
     "apkSize": "7.3 MB",
+    "sha256": "bbf90feae526e9dfcd1a5ca5e9dc5c2dc89e17eb6afcf0b4f80f5e416ad5900a",
     "downloadPage": "/#app",
     "whatsNewPage": "/whats-new",
     "title": {
@@ -31,6 +32,8 @@
     "releasedAt": "2026-11-27",
     "apkUrl": "/downloads/nammooru-bus.apk",
     "apkSize": "7.3 MB",
+    "sha256": "404d7b8345915c205ec3012b77812cd6618d535e42a060a278263bd028822f6c",
+    "sha256": "bbf90feae526e9dfcd1a5ca5e9dc5c2dc89e17eb6afcf0b4f80f5e416ad5900a",
     "downloadPage": "/#app",
     "whatsNewPage": "/whats-new",
     "title": {
@@ -48,8 +51,7 @@
         "ಪ್ರಯಾಣ ವಿವರಗಳ ಖಾಲಿ ಜಾಗ ಸರಿಪಡಿಸಲಾಗಿದೆ",
         "ಉಳಿಸಿ/ಹಂಚಿಕೊಳ್ಳಿ/ಟ್ರ್ಯಾಕ್/SOS ಬಾರ್ ಕೆಳಭಾಗದಲ್ಲಿ ಸ್ಥಿರಗೊಳಿಸಲಾಗಿದೆ"
       ]
-    },
-    "sha256": "404d7b8345915c205ec3012b77812cd6618d535e42a060a278263bd028822f6c"
+    }
   },
   {
     "versionName": "1.0.5",
@@ -57,6 +59,8 @@
     "releasedAt": "2026-11-24",
     "apkUrl": "/downloads/nammooru-bus.apk",
     "apkSize": "7.3 MB",
+    "sha256": "7a8dd06734139510d0db525b6d47f3ea25b67eb25205ad6488cb1a22c01155f4",
+    "sha256": "bbf90feae526e9dfcd1a5ca5e9dc5c2dc89e17eb6afcf0b4f80f5e416ad5900a",
     "downloadPage": "/#app",
     "whatsNewPage": "/whats-new",
     "title": {
@@ -78,8 +82,7 @@
         "ಆ್ಯಪ್ ನವೀಕರಣ: ಕೇವಲ ಮೊಬೈಲ್ ಆ್ಯಪ್‌ಗೆ ಮಾತ್ರ ಅನ್ವಯವಾಗುವ ನಿಖರ ಆವೃತ್ತಿ ತಪಾಸಣೆ ಮತ್ತು ಆನ್-ಡಿವೈಸ್ ಡಯಾಗ್ನೋಸ್ಟಿಕ್ಸ್",
         "ದೋಷ ತಡೆಗಟ್ಟುವಿಕೆ: ಕೋಡ್ ಸುರಕ್ಷತೆ ಮತ್ತು 78 ಮಾರ್ಗಗಳ ಸಮಗ್ರ ಪರೀಕ್ಷೆ"
       ]
-    },
-    "sha256": "7a8dd06734139510d0db525b6d47f3ea25b67eb25205ad6488cb1a22c01155f4"
+    }
   },
   {
     "versionName": "1.0.4",
@@ -87,6 +90,7 @@
     "releasedAt": "2026-11-24",
     "apkUrl": "/downloads/nammooru-bus.apk",
     "apkSize": "7.3 MB",
+    "sha256": "bbf90feae526e9dfcd1a5ca5e9dc5c2dc89e17eb6afcf0b4f80f5e416ad5900a",
     "downloadPage": "/#app",
     "whatsNewPage": "/whats-new",
     "title": {
@@ -116,6 +120,7 @@
     "releasedAt": "2026-11-24",
     "apkUrl": "/downloads/nammooru-bus.apk",
     "apkSize": "7.3 MB",
+    "sha256": "bbf90feae526e9dfcd1a5ca5e9dc5c2dc89e17eb6afcf0b4f80f5e416ad5900a",
     "downloadPage": "/#app",
     "whatsNewPage": "/whats-new",
     "title": {
@@ -143,6 +148,7 @@
     "releasedAt": "2026-11-24",
     "apkUrl": "/downloads/nammooru-bus.apk",
     "apkSize": "7.3 MB",
+    "sha256": "bbf90feae526e9dfcd1a5ca5e9dc5c2dc89e17eb6afcf0b4f80f5e416ad5900a",
     "downloadPage": "/#app",
     "whatsNewPage": "/whats-new",
     "title": {
@@ -170,6 +176,7 @@
     "releasedAt": "2026-11-23",
     "apkUrl": "/downloads/nammooru-bus.apk",
     "apkSize": "7.3 MB",
+    "sha256": "bbf90feae526e9dfcd1a5ca5e9dc5c2dc89e17eb6afcf0b4f80f5e416ad5900a",
     "downloadPage": "/#app",
     "whatsNewPage": "/whats-new",
     "title": {
@@ -197,6 +204,7 @@
     "releasedAt": "2026-11-24",
     "apkUrl": "/downloads/nammooru-bus.apk",
     "apkSize": "7.3 MB",
+    "sha256": "bbf90feae526e9dfcd1a5ca5e9dc5c2dc89e17eb6afcf0b4f80f5e416ad5900a",
     "downloadPage": "/#app",
     "whatsNewPage": "/whats-new",
     "title": {
