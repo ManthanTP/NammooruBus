@@ -12,6 +12,8 @@ import {
   X,
   Link2Off,
   Link2,
+  KeyRound,
+  Unlock,
 } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { useAuthStore } from '@/store/authStore'
@@ -69,8 +71,9 @@ function exportUsersCsv(rows) {
 export default function AdminUsersPage() {
   const [users, setUsers] = useState([])
   const [buses, setBuses] = useState([])
+  const [keyLocks, setKeyLocks] = useState([])
   const [loading, setLoading] = useState(true)
-  const [activeTab, setActiveTab] = useState('all') // 'all' | 'passenger' | 'driver' | 'admin'
+  const [activeTab, setActiveTab] = useState('all') // 'all' | 'passenger' | 'driver' | 'admin' | 'locks'
   const [searchQuery, setSearchQuery] = useState('')
 
   // Detail Drawer
@@ -98,7 +101,7 @@ export default function AdminUsersPage() {
   const fetchUsers = async () => {
     setLoading(true)
     try {
-      const [{ data: busList }, rpcRes] = await Promise.all([
+      const [{ data: busList }, rpcRes, locksRes] = await Promise.all([
         supabase.from('buses').select('*, routes(code, name_en)').order('reg_no'),
         supabase.rpc('admin_list_users', {
           p_role: null,
@@ -106,9 +109,13 @@ export default function AdminUsersPage() {
           p_limit: 500,
           p_offset: 0,
         }),
+        supabase.rpc('admin_list_key_locks'),
       ])
 
       setBuses(busList || [])
+      if (!locksRes?.error && Array.isArray(locksRes?.data)) {
+        setKeyLocks(locksRes.data)
+      }
 
       if (!rpcRes.error && Array.isArray(rpcRes.data)) {
         setUsers(rpcRes.data)
@@ -146,15 +153,30 @@ export default function AdminUsersPage() {
     fetchUsers()
   }, [])
 
+  const handleClearKeyLock = async (lockRow) => {
+    try {
+      const { error } = await supabase.rpc('admin_clear_key_lock', {
+        p_identifier: lockRow.identifier,
+        p_kind: lockRow.kind,
+      })
+      if (error) throw error
+      addToast({ message: `Cleared ${lockRow.kind} key lock`, type: 'success' })
+      await fetchUsers()
+    } catch (err) {
+      addToast({ message: `Failed to clear lock: ${err.message}`, type: 'error' })
+    }
+  }
+
   const counts = useMemo(() => {
-    const c = { all: users.length, passenger: 0, driver: 0, admin: 0 }
+    const c = { all: users.length, passenger: 0, driver: 0, admin: 0, locks: 0 }
     users.forEach((u) => {
       if (u.role === 'driver') c.driver++
       else if (u.role === 'admin') c.admin++
       else c.passenger++
     })
+    c.locks = keyLocks.filter((l) => l.is_locked).length
     return c
-  }, [users])
+  }, [users, keyLocks])
 
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -487,6 +509,7 @@ export default function AdminUsersPage() {
             { key: 'passenger', label: 'Passengers', count: counts.passenger },
             { key: 'driver', label: 'Drivers', count: counts.driver },
             { key: 'admin', label: 'Admins', count: counts.admin },
+            { key: 'locks', label: 'Key Locks', count: counts.locks },
           ].map((tab) => (
             <button
               key={tab.key}
@@ -516,12 +539,72 @@ export default function AdminUsersPage() {
       </div>
 
       {/* Table */}
-      <DataTable
-        columns={columns}
-        data={filteredUsers}
-        pageSize={15}
-        emptyMessage="No user accounts match this filter."
-      />
+      {activeTab === 'locks' ? (
+        <div className="bg-surface rounded-[20px] border border-line overflow-hidden">
+          <div className="p-4 border-b border-line flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-extrabold text-ink">
+              <KeyRound className="w-4 h-4 text-cobalt" />
+              <span>Admin &amp; Driver Key Lockout Entries ({keyLocks.length})</span>
+            </div>
+          </div>
+          {keyLocks.length === 0 ? (
+            <p className="p-6 text-center text-xs text-text-secondary">No locked or failed key attempts recorded.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-line bg-surface-2 text-text-secondary uppercase text-[10px]">
+                    <th className="p-3">Kind</th>
+                    <th className="p-3">Identifier</th>
+                    <th className="p-3">Strikes</th>
+                    <th className="p-3">Locked Until</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {keyLocks.map((lockRow) => (
+                    <tr key={`${lockRow.kind}_${lockRow.identifier}`}>
+                      <td className="p-3 font-bold uppercase">{lockRow.kind}</td>
+                      <td className="p-3 font-mono text-[11px]">{lockRow.identifier}</td>
+                      <td className="p-3 font-mono">{lockRow.strike_level}</td>
+                      <td className="p-3 font-mono text-[11px]">
+                        {lockRow.locked_until ? new Date(lockRow.locked_until).toLocaleString() : '—'}
+                      </td>
+                      <td className="p-3">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            lockRow.is_locked ? 'bg-danger/15 text-danger' : 'bg-line text-text-secondary'
+                          }`}
+                        >
+                          {lockRow.is_locked ? 'Locked' : 'Expired / Watching'}
+                        </span>
+                      </td>
+                      <td className="p-3">
+                        <button
+                          type="button"
+                          onClick={() => handleClearKeyLock(lockRow)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-input bg-cobalt-tint text-cobalt font-bold hover:opacity-90 cursor-pointer"
+                        >
+                          <Unlock className="w-3.5 h-3.5" />
+                          <span>Clear Lock</span>
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : (
+        <DataTable
+          columns={columns}
+          data={filteredUsers}
+          pageSize={15}
+          emptyMessage="No user accounts match this filter."
+        />
+      )}
 
       {/* User Detail Drawer */}
       {selectedUser && (

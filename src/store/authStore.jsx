@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { supabase } from '@/lib/supabase'
 import i18n from '@/i18n'
 import { normalizeBusReg } from '@/lib/busNumber'
+import { getDeviceFingerprint } from '@/lib/keyLockout'
 
 const isTestEnv = typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test'
 
@@ -215,6 +216,20 @@ export const useAuthStore = create((set, get) => ({
     }
   },
 
+  verifyAdminSecretKey: async ({ email, secretKey }) => {
+    try {
+      const { data, error } = await supabase.rpc('verify_admin_secret_key', {
+        p_email: String(email || '').trim(),
+        p_secret_key: String(secretKey || '').trim(),
+        p_device_id: getDeviceFingerprint(),
+      })
+      if (error) throw error
+      return data || { ok: false, code: 'error', error: 'Verification failed.' }
+    } catch (err) {
+      return { ok: false, code: 'error', error: err.message }
+    }
+  },
+
   verifyDriverSignupPrereqs: async ({ email, driverKey, busRegNo, routeId = null, fullName = null, phone = null }) => {
     try {
       const { data, error } = await supabase.rpc('verify_driver_signup_prereqs', {
@@ -224,6 +239,7 @@ export const useAuthStore = create((set, get) => ({
         p_route_id: routeId || null,
         p_full_name: fullName ? fullName.trim() : null,
         p_phone: phone ? phone.trim() : null,
+        p_device_id: getDeviceFingerprint(),
       })
       if (error) throw error
       return data || { ok: false, code: 'error', error: 'Verification failed.' }

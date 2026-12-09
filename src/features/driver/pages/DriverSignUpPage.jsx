@@ -22,8 +22,10 @@ import { useToastStore } from '@/components/ui/Toast'
 import { classifyAuthError } from '@/lib/authErrors'
 import { normalizeBusReg, isValidBusReg } from '@/lib/busNumber'
 import { localName } from '@/lib/formatters'
+import { useKeyLockout } from '@/lib/keyLockout'
 import Button from '@/components/ui/Button'
 import LanguageToggle from '@/components/ui/LanguageToggle'
+import KeyLockNotice from '@/components/ui/KeyLockNotice'
 
 export default function DriverSignUpPage() {
   const { t, i18n } = useTranslation()
@@ -64,6 +66,8 @@ export default function DriverSignUpPage() {
   const passwordRef = useRef(null)
   const driverKeyRef = useRef(null)
   const busRegRef = useRef(null)
+
+  const keyLock = useKeyLockout('driver', email)
 
   useEffect(() => {
     if (!routes || routes.length === 0) {
@@ -199,12 +203,26 @@ export default function DriverSignUpPage() {
       })
 
       if (!precheck?.ok || !precheck?.token) {
+        if (precheck?.code === 'invalid_driver_key' || precheck?.code === 'locked') {
+          keyLock.applyServerResult(precheck)
+          setDriverKey('')
+          setErrorField('driverKey')
+          if (!precheck.locked && precheck.remaining_attempts === undefined) {
+            const mapped = classifyAuthError(precheck?.code || precheck?.error, 'driver_signup')
+            setErrorMsg(t(mapped.messageKey, mapped.defaultMessage))
+          } else {
+            setErrorMsg(null)
+          }
+          focusField('driverKey')
+          return
+        }
         const mapped = classifyAuthError(precheck?.code || precheck?.error, 'driver_signup')
         setErrorField(mapped.field)
         setErrorMsg(t(mapped.messageKey, mapped.defaultMessage))
         focusField(mapped.field)
         return
       }
+      keyLock.applyServerResult({ ok: true })
 
       // Step 2: Create Supabase auth user WITHOUT triggering PublicRoute passenger redirect mid-flight
       const { data: signUpData, error: signUpErr } = await signUp(
@@ -367,7 +385,14 @@ export default function DriverSignUpPage() {
               </span>
             </div>
 
-            {errorMsg && (
+            <KeyLockNotice
+              isLocked={keyLock.isLocked}
+              remainingSeconds={keyLock.remainingSeconds}
+              wrongAttemptMessage={keyLock.wrongAttemptMessage}
+              remainingAttempts={keyLock.remainingAttempts}
+            />
+
+            {errorMsg && !keyLock.isLocked && (
               <div
                 role="alert"
                 className="p-3 bg-danger/10 border border-danger/30 rounded-[12px] text-xs text-danger font-semibold flex items-start gap-2"
@@ -508,9 +533,10 @@ export default function DriverSignUpPage() {
                     }}
                     placeholder={t('auth.driver_key_placeholder', 'Enter key provided by admin')}
                     required
-                    aria-invalid={errorField === 'driverKey'}
-                    className={`w-full h-11 pl-10 pr-10 bg-surface-2 border rounded-input text-sm text-text placeholder:text-muted focus:outline-none transition ${
-                      errorField === 'driverKey' ? 'border-danger focus:border-danger' : 'border-line focus:border-brand'
+                    disabled={keyLock.isLocked || submitting}
+                    aria-invalid={errorField === 'driverKey' || keyLock.isLocked}
+                    className={`w-full h-11 pl-10 pr-10 bg-surface-2 border rounded-input text-sm text-text placeholder:text-muted focus:outline-none transition disabled:opacity-50 ${
+                      errorField === 'driverKey' || keyLock.isLocked ? 'border-danger focus:border-danger' : 'border-line focus:border-brand'
                     }`}
                   />
                   <button
@@ -618,7 +644,7 @@ export default function DriverSignUpPage() {
                 type="submit"
                 variant="primary"
                 size="lg"
-                disabled={submitting || busStatus?.status === 'taken'}
+                disabled={submitting || keyLock.isLocked || busStatus?.status === 'taken'}
                 className="w-full mt-2 flex items-center justify-center gap-2"
               >
                 {submitting && (
@@ -627,7 +653,9 @@ export default function DriverSignUpPage() {
                 <span>
                   {submitting
                     ? t('auth.creating_driver_account', 'Verifying & creating driver account...')
-                    : t('auth.driver_signup_submit', 'Create driver account')}
+                    : keyLock.isLocked
+                      ? t('auth.locked_countdown_btn', { time: keyLock.formattedCountdown, defaultValue: `Locked (${keyLock.formattedCountdown})` })
+                      : t('auth.driver_signup_submit', 'Create driver account')}
                 </span>
               </Button>
             </form>

@@ -117,7 +117,104 @@ async function run() {
     }
     await paxContext.close()
 
-    // 5. Mobile landing zero overflow
+    // 5. Admin Login server secret key: 3 attempts -> lock -> persists across reload & storage clear
+    const adminCtx = await browser.newContext({ viewport: { width: 390, height: 844 } })
+    const adminPage = await adminCtx.newPage()
+    let rpcAttempts = 0
+    let rpcLockedUntil = 0
+    await adminPage.route('**/rest/v1/rpc/verify_admin_secret_key', async (route) => {
+      const now = Date.now()
+      if (rpcLockedUntil > now) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: false,
+            code: 'locked',
+            locked: true,
+            remaining_seconds: Math.ceil((rpcLockedUntil - now) / 1000),
+            strike_level: 1,
+            remaining_attempts: 0,
+          }),
+        })
+        return
+      }
+      rpcAttempts += 1
+      if (rpcAttempts >= 3) {
+        rpcLockedUntil = now + 60_000
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: false,
+            code: 'locked',
+            locked: true,
+            remaining_seconds: 60,
+            strike_level: 1,
+            remaining_attempts: 0,
+          }),
+        })
+      } else {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: false,
+            code: 'invalid_admin_key',
+            locked: false,
+            remaining_seconds: 0,
+            strike_level: 0,
+            remaining_attempts: 3 - rpcAttempts,
+          }),
+        })
+      }
+    })
+    await adminPage.route('**/rest/v1/rpc/get_key_lock_status', async (route) => {
+      const now = Date.now()
+      const isLockedNow = rpcLockedUntil > now
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          locked: isLockedNow,
+          remaining_seconds: isLockedNow ? Math.ceil((rpcLockedUntil - now) / 1000) : 0,
+          strike_level: isLockedNow ? 1 : 0,
+          remaining_attempts: isLockedNow ? 0 : Math.max(0, 3 - rpcAttempts),
+        }),
+      })
+    })
+
+    await adminPage.goto(`${baseUrl}/12345678/admin/login`, { waitUntil: 'networkidle' })
+    await adminPage.locator('#admin-secret-key').waitFor({ state: 'visible', timeout: 8000 })
+    await adminPage.fill('#admin-email', 'admin-test@nammooru.local')
+    await adminPage.fill('#admin-password', 'SomePassword123')
+
+    await adminPage.fill('#admin-secret-key', 'wrong-1')
+    await adminPage.click('button[type="submit"]')
+    await adminPage.locator('[role="alert"]:has-text("2 attempts left")').waitFor({ state: 'visible', timeout: 5000 })
+
+    await adminPage.fill('#admin-secret-key', 'wrong-2')
+    await adminPage.click('button[type="submit"]')
+    await adminPage.locator('[role="alert"]:has-text("1 attempt left")').waitFor({ state: 'visible', timeout: 5000 })
+
+    await adminPage.fill('#admin-secret-key', 'wrong-3')
+    await adminPage.click('button[type="submit"]')
+    await adminPage.locator('[role="alert"]:has-text("Too many attempts")').waitFor({ state: 'visible', timeout: 5000 })
+
+    if (!(await adminPage.locator('#admin-secret-key').isDisabled())) {
+      failures.push('Admin secret key input not disabled during lockout')
+    }
+
+    // Clear storage + reload page -> server lock countdown still restores!
+    await adminPage.evaluate(() => {
+      localStorage.clear()
+      sessionStorage.clear()
+    })
+    await adminPage.reload({ waitUntil: 'networkidle' })
+    await adminPage.locator('[role="alert"]:has-text("Too many attempts")').waitFor({ state: 'visible', timeout: 8000 })
+    await adminCtx.close()
+
+    // 6. Mobile landing zero overflow
     await page.setViewportSize({ width: 360, height: 780 })
     await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
     const overflowMobile = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)

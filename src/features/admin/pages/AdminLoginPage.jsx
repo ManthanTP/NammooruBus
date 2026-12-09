@@ -1,135 +1,129 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ShieldAlert, Lock, AlertCircle, Eye, EyeOff } from 'lucide-react'
+import { ShieldAlert, Lock, AlertCircle, KeyRound, Eye, EyeOff } from 'lucide-react'
 import { useAuthStore } from '@/store/authStore'
+import { useKeyLockout } from '@/lib/keyLockout'
+import { classifyAuthError } from '@/lib/authErrors'
 import LanguageToggle from '@/components/ui/LanguageToggle'
 import Button from '@/components/ui/Button'
 import RoadRibbon from '@/components/ui/RoadRibbon'
-
-const MAX_ATTEMPTS = 3
-const LOCKOUT_DURATION_MS = 60 * 1000
+import KeyLockNotice from '@/components/ui/KeyLockNotice'
 
 export default function AdminLoginPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const { signIn, signOut } = useAuthStore()
+  const { signIn, signOut, verifyAdminSecretKey } = useAuthStore()
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [secretKey, setSecretKey] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [showSecretKey, setShowSecretKey] = useState(false)
   const [errorMessage, setErrorMessage] = useState(null)
   const [errorField, setErrorField] = useState(null)
   const [loading, setLoading] = useState(false)
+
   const emailRef = useRef(null)
   const passwordRef = useRef(null)
-  const [attempts, setAttempts] = useState(() => {
-    return parseInt(sessionStorage.getItem('nb_admin_attempts') || '0', 10)
-  })
-  const [lockoutUntil, setLockoutUntil] = useState(() => {
-    return parseInt(sessionStorage.getItem('nb_admin_lockout') || '0', 10)
-  })
-  const [remainingSeconds, setRemainingSeconds] = useState(0)
+  const secretKeyRef = useRef(null)
 
-  // Countdown timer for lockout
-  useEffect(() => {
-    const updateCountdown = () => {
-      const now = Date.now()
-      if (lockoutUntil > now) {
-        setRemainingSeconds(Math.ceil((lockoutUntil - now) / 1000))
-      } else {
-        setRemainingSeconds(0)
-        if (lockoutUntil > 0) {
-          setLockoutUntil(0)
-          setAttempts(0)
-          sessionStorage.removeItem('nb_admin_lockout')
-          sessionStorage.removeItem('nb_admin_attempts')
-        }
-      }
-    }
+  const keyLock = useKeyLockout('admin', email)
 
-    updateCountdown()
-    const timer = setInterval(updateCountdown, 1000)
-    return () => clearInterval(timer)
-  }, [lockoutUntil])
-
-  const handleFailedAttempt = (customMessage = null, targetField = 'password') => {
-    const newAttempts = attempts + 1
-    setAttempts(newAttempts)
-    sessionStorage.setItem('nb_admin_attempts', newAttempts.toString())
-    setPassword('')
-    setErrorField(targetField)
-
-    if (newAttempts >= MAX_ATTEMPTS) {
-      const lockUntil = Date.now() + LOCKOUT_DURATION_MS
-      setLockoutUntil(lockUntil)
-      sessionStorage.setItem('nb_admin_lockout', lockUntil.toString())
-      setErrorMessage(t('auth.admin_locked_out', { seconds: 60 }))
-    } else {
-      const remaining = MAX_ATTEMPTS - newAttempts
-      setErrorMessage(
-        customMessage ||
-          t('auth.admin_invalid_attempts', {
-            count: remaining,
-            defaultValue: `Incorrect email or password. ${remaining} attempt(s) remaining.`,
-          })
-      )
-      setTimeout(() => {
-        if (targetField === 'email') emailRef.current?.focus()
-        else passwordRef.current?.focus()
-      }, 0)
-    }
+  const focusField = (field) => {
+    setTimeout(() => {
+      if (field === 'email') emailRef.current?.focus()
+      else if (field === 'secretKey') secretKeyRef.current?.focus()
+      else passwordRef.current?.focus()
+    }, 0)
   }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (keyLock.isLocked || loading) return
+
     setErrorMessage(null)
     setErrorField(null)
 
-    if (remainingSeconds > 0 || loading) {
-      return
-    }
-
-    if (!email.trim()) {
+    const cleanEmail = email.trim()
+    if (!cleanEmail) {
       setErrorField('email')
       setErrorMessage(t('auth.errors.email_required', 'Please enter your email address.'))
-      emailRef.current?.focus()
+      focusField('email')
       return
     }
 
     if (!password) {
       setErrorField('password')
       setErrorMessage(t('auth.errors.password_required', 'Please enter your password.'))
-      passwordRef.current?.focus()
+      focusField('password')
+      return
+    }
+
+    if (!secretKey.trim()) {
+      setErrorField('secretKey')
+      setErrorMessage(t('auth.errors.admin_secret_required', 'Please enter the admin security key.'))
+      focusField('secretKey')
       return
     }
 
     setLoading(true)
-    const { profile, error } = await signIn(email.trim(), password)
-    setLoading(false)
+    try {
+      // 1. Server-side hash verification + 3-attempt progressive lockout (1m -> 5m -> 15m -> 1h -> 24h)
+      const keyResult = await verifyAdminSecretKey({
+        email: cleanEmail,
+        secretKey: secretKey.trim(),
+      })
 
-    if (error || !profile) {
-      handleFailedAttempt(null, 'password')
-      return
+      if (!keyResult?.ok) {
+        if (keyResult?.code === 'not_configured') {
+          setErrorField('secretKey')
+          setErrorMessage(
+            t('auth.errors.admin_key_not_configured', 'Admin security key is not configured on the server.')
+          )
+        } else if (keyResult?.code === 'error' && !keyResult?.locked && keyResult?.remaining_attempts === undefined) {
+          setErrorField('form')
+          setErrorMessage(t('auth.errors.network_error', 'Network error. Check your internet connection and try again.'))
+        } else {
+          keyLock.applyServerResult(keyResult)
+          setSecretKey('')
+          setErrorField('secretKey')
+          setErrorMessage(null)
+        }
+        focusField('secretKey')
+        return
+      }
+
+      keyLock.applyServerResult({ ok: true })
+
+      // 2. Normal Supabase Auth credential verification + server role check
+      const { profile, error } = await signIn(cleanEmail, password)
+
+      if (error || !profile) {
+        const mapped = classifyAuthError(error, 'signin')
+        setPassword('')
+        setErrorField(mapped.field === 'email' ? 'email' : 'password')
+        setErrorMessage(t(mapped.messageKey, mapped.defaultMessage))
+        focusField(mapped.field === 'email' ? 'email' : 'password')
+        return
+      }
+
+      if (profile.role !== 'admin') {
+        await signOut()
+        setPassword('')
+        setErrorField('email')
+        setErrorMessage(
+          t('auth.errors.admin_role_required', 'This account does not have administrator access.')
+        )
+        focusField('email')
+        return
+      }
+
+      navigate('/12345678/admin/dashboard')
+    } finally {
+      setLoading(false)
     }
-
-    if (profile.role !== 'admin') {
-      await signOut()
-      handleFailedAttempt(
-        t('auth.errors.admin_role_required', 'This account does not have administrator access.'),
-        'email'
-      )
-      return
-    }
-
-    // Reset lockout counters on success
-    sessionStorage.removeItem('nb_admin_attempts')
-    sessionStorage.removeItem('nb_admin_lockout')
-
-    navigate('/12345678/admin/dashboard')
   }
-
-  const isLocked = remainingSeconds > 0
 
   return (
     <div className="min-h-screen bg-bg text-text flex flex-col justify-between transition-colors">
@@ -142,7 +136,6 @@ export default function AdminLoginPage() {
           <LanguageToggle />
         </div>
 
-        {/* White rounded plate with logo-full */}
         <div
           className="rounded-[20px] p-4 shadow-float mb-4 flex items-center justify-center max-w-[200px]"
           style={{ backgroundColor: '#FFFFFF' }}
@@ -162,7 +155,6 @@ export default function AdminLoginPage() {
           Authorized transit administrators only
         </p>
 
-        {/* Road ribbon at bottom of top section */}
         <RoadRibbon />
       </div>
 
@@ -175,18 +167,18 @@ export default function AdminLoginPage() {
               <span>{t('auth.admin_sign_in', 'Admin Sign In')}</span>
             </h2>
             <p className="text-xs text-muted">
-              {t('auth.admin_sign_in_desc', 'Sign in with your administrator email and password')}
+              {t('auth.admin_sign_in_desc', 'Enter your administrative credentials and security key')}
             </p>
           </div>
 
-          {isLocked && (
-            <div role="alert" className="p-3 bg-danger/10 border border-danger/20 rounded-input text-xs text-danger font-medium flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{t('auth.admin_locked_out', { seconds: remainingSeconds })}</span>
-            </div>
-          )}
+          <KeyLockNotice
+            isLocked={keyLock.isLocked}
+            remainingSeconds={keyLock.remainingSeconds}
+            wrongAttemptMessage={keyLock.wrongAttemptMessage}
+            remainingAttempts={keyLock.remainingAttempts}
+          />
 
-          {errorMessage && !isLocked && (
+          {errorMessage && !keyLock.isLocked && (
             <div role="alert" className="p-3 bg-danger/10 border border-danger/20 rounded-input text-xs text-danger font-medium flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{errorMessage}</span>
@@ -210,7 +202,7 @@ export default function AdminLoginPage() {
                 }}
                 placeholder={t('auth.email_placeholder')}
                 required
-                disabled={isLocked}
+                disabled={keyLock.isLocked || loading}
                 aria-invalid={errorField === 'email'}
                 className={`w-full h-12 px-3.5 bg-surface-2 border rounded-input text-sm text-text placeholder:text-muted focus:outline-none transition disabled:opacity-50 ${
                   errorField === 'email' ? 'border-danger focus:border-danger' : 'border-line focus:border-brand'
@@ -235,7 +227,7 @@ export default function AdminLoginPage() {
                   }}
                   placeholder={t('auth.password_placeholder', 'Password')}
                   required
-                  disabled={isLocked}
+                  disabled={keyLock.isLocked || loading}
                   aria-invalid={errorField === 'password'}
                   className={`w-full h-12 px-3.5 pr-11 bg-surface-2 border rounded-input text-sm text-text placeholder:text-muted focus:outline-none transition disabled:opacity-50 ${
                     errorField === 'password' ? 'border-danger focus:border-danger' : 'border-line focus:border-brand'
@@ -252,19 +244,57 @@ export default function AdminLoginPage() {
               </div>
             </div>
 
+            <div>
+              <label htmlFor="admin-secret-key" className="block text-xs font-bold text-text mb-1 flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5 text-muted" />
+                <span>{t('auth.admin_secret_label')}</span>
+              </label>
+              <div className="relative">
+                <input
+                  ref={secretKeyRef}
+                  id="admin-secret-key"
+                  type={showSecretKey ? 'text' : 'password'}
+                  value={secretKey}
+                  onChange={(e) => {
+                    setSecretKey(e.target.value)
+                    if (errorMessage) setErrorMessage(null)
+                    if (errorField === 'secretKey') setErrorField(null)
+                  }}
+                  placeholder={t('auth.admin_secret_placeholder')}
+                  required
+                  disabled={keyLock.isLocked || loading}
+                  aria-invalid={errorField === 'secretKey' || keyLock.isLocked}
+                  className={`w-full h-12 px-3.5 pr-11 bg-surface-2 border rounded-input text-sm text-text placeholder:text-muted focus:outline-none transition disabled:opacity-50 ${
+                    errorField === 'secretKey' || keyLock.isLocked ? 'border-danger focus:border-danger' : 'border-line focus:border-brand'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSecretKey(!showSecretKey)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted hover:text-text transition p-1"
+                  aria-label={showSecretKey ? t('auth.hide_key', 'Hide key') : t('auth.show_key', 'Show key')}
+                >
+                  {showSecretKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
             <Button
               type="submit"
               variant="primary"
               size="lg"
-              disabled={isLocked || loading}
+              disabled={keyLock.isLocked || loading}
               className="w-full mt-2 flex items-center justify-center gap-2"
             >
               {loading && <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />}
               <span>
                 {loading
                   ? t('auth.signing_in', 'Signing in...')
-                  : isLocked
-                    ? t('auth.locked_seconds', { seconds: remainingSeconds, defaultValue: `Locked (${remainingSeconds}s)` })
+                  : keyLock.isLocked
+                    ? t('auth.locked_countdown_btn', {
+                        time: keyLock.formattedCountdown,
+                        defaultValue: `Locked (${keyLock.formattedCountdown})`,
+                      })
                     : t('auth.login_action')}
               </span>
             </Button>
