@@ -10,7 +10,7 @@ export const useMapStore = create((set) => ({
   bounds: null,
   center: null,
   zoom: null,
-  showCoveredPath: false,
+  showCoveredPath: true,
 
   toggleCoveredPath: () => set((s) => ({ showCoveredPath: !s.showCoveredPath })),
   setShowCoveredPath: (val) => set({ showCoveredPath: Boolean(val) }),

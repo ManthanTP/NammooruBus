@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { fetchDrivingRoute, fetchWalkingRoute, snapToRoad } from '../roadRouting'
+import {
+  fetchDrivingRoute,
+  fetchWalkingRoute,
+  snapToRoad,
+  getRoutePath,
+  getRoutePathSync,
+  resetRoutingCaches,
+} from '../roadRouting'
 
 // Mock localStorage for node test runner
 const store = new Map()
@@ -19,11 +26,13 @@ describe('Road Routing (OSRM Integration & Fallback)', () => {
 
   beforeEach(() => {
     localStorageMock.clear()
+    resetRoutingCaches()
     vi.restoreAllMocks()
   })
 
   afterEach(() => {
     localStorageMock.clear()
+    resetRoutingCaches()
   })
 
   it('calculates fallback straight-line route with isApproximate when OSRM fails or times out', async () => {
@@ -155,5 +164,127 @@ describe('Road Routing (OSRM Integration & Fallback)', () => {
     const snapped = await snapToRoad(15.3647, 75.1240)
     expect(snapped.lat).toBe(15.36475)
     expect(snapped.lng).toBe(75.12405)
+  })
+
+  it('uses straight-line x 1.3 and Math.ceil(m/80) when OSRM foot routing is unreachable', async () => {
+    globalThis.fetch = vi.fn().mockRejectedValue(new Error('OSRM foot down'))
+
+    const from = { lat: 15.3575, lng: 75.1383 }
+    const to = { lat: 15.3655, lng: 75.1383 } // ~889m straight -> *1.3 ~= 1156m -> ceil(1156/80) = 15 min
+    const walk = await fetchWalkingRoute(from, to, { stopId: 'stop-fallback-1' })
+
+    expect(walk.isApproximate).toBe(true)
+    expect(walk.distanceMeters).toBeGreaterThan(1100)
+    expect(walk.distanceMeters).toBeLessThan(1250)
+    expect(walk.walkMinutes).toBe(Math.ceil(walk.distanceMeters / 80))
+    expect(walk.isUnder100m).toBe(false)
+  })
+
+  it('throttles OSRM walking requests to at most 1 per stop per 30 seconds', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        code: 'Ok',
+        routes: [
+          {
+            geometry: {
+              type: 'LineString',
+              coordinates: [
+                [75.1383, 15.3575],
+                [75.1385, 15.3585],
+              ],
+            },
+            distance: 240,
+            duration: 180,
+          },
+        ],
+      }),
+    })
+    globalThis.fetch = fetchSpy
+
+    const stopPos = { lat: 15.3585, lng: 75.1385 }
+    await fetchWalkingRoute({ lat: 15.3575, lng: 75.1383 }, stopPos, { stopId: 'stop-throttle' })
+    // User shifts 15m within 30s
+    const second = await fetchWalkingRoute({ lat: 15.35762, lng: 75.13835 }, stopPos, { stopId: 'stop-throttle' })
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    expect(second.distanceMeters).toBe(240)
+    expect(second.walkMinutes).toBe(3)
+  })
+
+  it('getRoutePath uses stored GeoJSON DB geometry first without calling OSRM, and detects inverted [lng,lat] arrays', async () => {
+    const fetchSpy = vi.fn()
+    globalThis.fetch = fetchSpy
+
+    const routeGeoJson = {
+      id: 'r-12',
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [75.1383, 15.3575],
+          [75.1180, 15.3810],
+          [75.0849, 15.3617],
+        ],
+      },
+    }
+    const res1 = await getRoutePath(routeGeoJson, sampleWaypoints)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(res1.isApproximate).toBe(false)
+    expect(res1.source).toBe('db')
+    expect(res1.polyline[0]).toEqual([15.3575, 75.1383])
+
+    // Inverted plain array [lng, lat]
+    const routeInverted = {
+      id: 'r-12-inv',
+      geometry: [
+        [75.1383, 15.3575],
+        [75.1180, 15.3810],
+      ],
+    }
+    const sync = getRoutePathSync(routeInverted, [
+      { lat: 15.3575, lng: 75.1383 },
+      { lat: 15.3810, lng: 75.1180 },
+    ])
+    expect(sync.isApproximate).toBe(false)
+    expect(sync.polyline[0]).toEqual([15.3575, 75.1383])
+  })
+
+  it('getRoutePath persists OSRM geometry when signed in as admin', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        code: 'Ok',
+        routes: [
+          {
+            geometry: {
+              type: 'LineString',
+              coordinates: [
+                [75.1383, 15.3575],
+                [75.1250, 15.3700],
+                [75.1180, 15.3810],
+              ],
+            },
+            distance: 4200,
+          },
+        ],
+      }),
+    })
+
+    const persistMock = vi.fn().mockResolvedValue(undefined)
+    const routeNoGeom = { id: 'r-admin-1', geometry: null }
+    const res = await getRoutePath(
+      routeNoGeom,
+      [
+        { lat: 15.3575, lng: 75.1383 },
+        { lat: 15.3810, lng: 75.1180 },
+      ],
+      { isAdmin: true, persistRouteGeometry: persistMock }
+    )
+
+    expect(res.isApproximate).toBe(false)
+    expect(res.polyline).toHaveLength(3)
+    expect(persistMock).toHaveBeenCalledTimes(1)
+    expect(persistMock.mock.calls[0][1].type).toBe('LineString')
+    expect(persistMock.mock.calls[0][1].coordinates[0]).toEqual([75.1383, 15.3575])
   })
 })

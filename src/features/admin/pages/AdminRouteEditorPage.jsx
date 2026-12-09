@@ -288,8 +288,8 @@ export default function AdminRouteEditorPage() {
 
     setGeneratingPath(true)
     try {
-      const res = await fetchDrivingRoute(validWaypoints)
-      if (res?.polyline && res.polyline.length >= 2) {
+      const res = await fetchDrivingRoute(validWaypoints, { forceRefresh: true })
+      if (res?.polyline && res.polyline.length >= 2 && !res.isApproximate) {
         const geojson = {
           type: 'LineString',
           coordinates: res.polyline.map(([lat, lng]) => [lng, lat]),
@@ -303,7 +303,7 @@ export default function AdminRouteEditorPage() {
           addToast({ message: 'Road path generated! Will be saved with the route.', type: 'success' })
         }
       } else {
-        addToast({ message: 'Could not generate road path', type: 'error' })
+        addToast({ message: 'OSRM routing unavailable right now — straight line was not saved.', type: 'warning' })
       }
     } catch (err) {
       addToast({ message: `Path generation failed: ${err.message}`, type: 'error' })

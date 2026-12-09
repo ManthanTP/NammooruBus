@@ -131,21 +131,67 @@ export function kmAlongRoute(orderedRouteStops, stopIndex) {
 }
 
 /**
- * Normalizes a route geometry (array of [lat, lng], [{lat, lng}], or GeoJSON LineString)
+ * Normalizes a route geometry (array of [lat, lng], [lng, lat], [{lat, lng}], or GeoJSON LineString)
  * into an array of [lat, lng] numeric pairs.
+ * Optionally uses referencePoints ([{lat, lng}] or [[lat, lng]]) to detect inverted [lng, lat] arrays.
  */
-export function normalizePolylineCoords(geometry) {
+export function normalizePolylineCoords(geometry, referencePoints = null) {
   if (!geometry) return []
   let raw = geometry
+  let isExplicitLngLat = false
+
   if (geometry?.coordinates && Array.isArray(geometry.coordinates)) {
-    raw = geometry.coordinates.map(([lng, lat]) => [lat, lng])
+    raw = geometry.coordinates
+    isExplicitLngLat = true
+  } else if (typeof geometry === 'string') {
+    try {
+      const parsed = JSON.parse(geometry)
+      return normalizePolylineCoords(parsed, referencePoints)
+    } catch (_) {
+      return []
+    }
   }
+
   if (!Array.isArray(raw)) return []
+
+  const firstRef = Array.isArray(referencePoints) && referencePoints.length > 0
+    ? (() => {
+        const r = referencePoints[0]
+        if (Array.isArray(r) && r.length >= 2) return { lat: Number(r[0]), lng: Number(r[1]) }
+        if (r?.stop?.lat != null && r?.stop?.lng != null) return { lat: Number(r.stop.lat), lng: Number(r.stop.lng) }
+        if (r?.lat != null && r?.lng != null) return { lat: Number(r.lat), lng: Number(r.lng) }
+        return null
+      })()
+    : null
+
+  // Detect array-wide [lng, lat] swap if not explicitly GeoJSON
+  let shouldSwapPairs = isExplicitLngLat
+  if (!isExplicitLngLat && raw.length > 0 && Array.isArray(raw[0]) && raw[0].length >= 2) {
+    const a = Number(raw[0][0])
+    const b = Number(raw[0][1])
+    if (Number.isFinite(a) && Number.isFinite(b)) {
+      if (Math.abs(a) > 90 && Math.abs(b) <= 90) {
+        shouldSwapPairs = true
+      } else if (firstRef && Number.isFinite(firstRef.lat) && Number.isFinite(firstRef.lng)) {
+        const dAsLatLng = haversine(a, b, firstRef.lat, firstRef.lng)
+        const dAsLngLat = haversine(b, a, firstRef.lat, firstRef.lng)
+        if (dAsLngLat + 1 < dAsLatLng) {
+          shouldSwapPairs = true
+        }
+      } else if (a >= 65 && a <= 98 && b >= 6 && b <= 38) {
+        // Hubballi / India coordinate range safeguard: lng ~ 75, lat ~ 15
+        shouldSwapPairs = true
+      }
+    }
+  }
+
   return raw
     .map((pt) => {
       if (Array.isArray(pt) && pt.length >= 2) {
-        const lat = Number(pt[0])
-        const lng = Number(pt[1])
+        const a = Number(pt[0])
+        const b = Number(pt[1])
+        const lat = shouldSwapPairs ? b : a
+        const lng = shouldSwapPairs ? a : b
         return Number.isFinite(lat) && Number.isFinite(lng) ? [lat, lng] : null
       }
       if (pt && typeof pt === 'object') {
@@ -156,6 +202,148 @@ export function normalizePolylineCoords(geometry) {
       return null
     })
     .filter(Boolean)
+}
+
+/**
+ * Snaps a single point onto the nearest vertex/segment of a polyline ([lat, lng][]).
+ */
+export function snapPointToPath(point, polylineCoords = []) {
+  const lat = Number(point?.lat ?? (Array.isArray(point) ? point[0] : NaN))
+  const lng = Number(point?.lng ?? (Array.isArray(point) ? point[1] : NaN))
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
+
+  const coords = normalizePolylineCoords(polylineCoords)
+  if (coords.length < 2) {
+    return { lat, lng, distKm: 0, snapDistMeters: 0, kmAlongRoute: 0, segmentIndex: 0 }
+  }
+
+  const objLine = coords.map(([pLat, pLng]) => ({ lat: pLat, lng: pLng }))
+  const proj = projectPointOnPolyline({ lat, lng }, objLine)
+  const distKm = Number.isFinite(proj.distKm) ? proj.distKm : 0
+  return {
+    lat: proj.point ? proj.point.lat : lat,
+    lng: proj.point ? proj.point.lng : lng,
+    distKm,
+    snapDistMeters: Math.round(distKm * 1000),
+    kmAlongRoute: Number.isFinite(proj.kmAlongRoute) ? proj.kmAlongRoute : 0,
+    segmentIndex: proj.segmentIndex || 0,
+  }
+}
+
+/**
+ * Snaps ordered stops onto the road path for map marker rendering without mutating DB stop coordinates.
+ */
+export function snapStopsToPath(orderedStops = [], polylineCoords = []) {
+  const coords = normalizePolylineCoords(polylineCoords)
+  return (orderedStops || []).map((item) => {
+    const rawStop = item?.stop || item
+    const lat = Number(rawStop?.lat)
+    const lng = Number(rawStop?.lng)
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || coords.length < 2) {
+      return {
+        ...item,
+        snappedLat: Number.isFinite(lat) ? lat : null,
+        snappedLng: Number.isFinite(lng) ? lng : null,
+        snapDistMeters: 0,
+        kmAlongPath: 0,
+      }
+    }
+    const snapped = snapPointToPath({ lat, lng }, coords)
+    return {
+      ...item,
+      snappedLat: snapped?.lat ?? lat,
+      snappedLng: snapped?.lng ?? lng,
+      snapDistMeters: snapped?.snapDistMeters ?? 0,
+      kmAlongPath: snapped?.kmAlongRoute ?? 0,
+    }
+  })
+}
+
+/**
+ * Snaps a live bus marker to the route path when within `maxMeters` (default 60m),
+ * and computes covered/remaining polyline split along travel `direction` from the snapped projection.
+ */
+export function snapBusToPath(busPos, polylineCoords = [], maxMeters = 60, direction = 0) {
+  const bLat = Number(busPos?.lat)
+  const bLng = Number(busPos?.lng)
+  if (!Number.isFinite(bLat) || !Number.isFinite(bLng)) return null
+
+  const coords = normalizePolylineCoords(polylineCoords)
+  if (coords.length < 2) {
+    return {
+      displayLat: bLat,
+      displayLng: bLng,
+      projectedLat: bLat,
+      projectedLng: bLng,
+      isSnapped: false,
+      snapDistMeters: null,
+      coveredPath: [],
+      remainingPath: coords,
+      kmAlongRoute: 0,
+      totalKm: 0,
+    }
+  }
+
+  const split = splitPolylineAtPoint(coords, { lat: bLat, lng: bLng }, direction)
+  const projLat = split.projectedPoint?.[0] ?? bLat
+  const projLng = split.projectedPoint?.[1] ?? bLng
+  const snapDistKm = haversine(bLat, bLng, projLat, projLng)
+  const snapDistMeters = Math.round(snapDistKm * 1000)
+  const isSnapped = snapDistMeters <= maxMeters
+
+  return {
+    displayLat: isSnapped ? projLat : bLat,
+    displayLng: isSnapped ? projLng : bLng,
+    projectedLat: projLat,
+    projectedLng: projLng,
+    isSnapped,
+    snapDistMeters,
+    coveredPath: split.coveredPath,
+    remainingPath: split.remainingPath,
+    kmAlongRoute: split.kmAlongRoute,
+    totalKm: split.totalKm,
+  }
+}
+
+/**
+ * Samples evenly spaced interior arrow coordinates + compass bearings along a polyline ([lat, lng][]).
+ */
+export function sampleRouteArrows(polylineCoords = [], maxArrows = 5) {
+  const coords = normalizePolylineCoords(polylineCoords)
+  if (coords.length < 2 || maxArrows <= 0) return []
+
+  const cumDist = [0]
+  let totalKm = 0
+  for (let i = 0; i < coords.length - 1; i++) {
+    totalKm += haversine(coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1])
+    cumDist.push(totalKm)
+  }
+  if (totalKm < 0.08) return []
+
+  const arrows = []
+  const count = Math.min(maxArrows, Math.max(1, Math.floor(totalKm / 0.35)))
+  for (let k = 1; k <= count; k++) {
+    const targetKm = (totalKm * k) / (count + 1)
+    let segIdx = 0
+    while (segIdx < coords.length - 2 && cumDist[segIdx + 1] < targetKm) {
+      segIdx++
+    }
+    const p1 = coords[segIdx]
+    const p2 = coords[segIdx + 1]
+    const segLen = cumDist[segIdx + 1] - cumDist[segIdx]
+    const t = segLen > 0 ? Math.max(0, Math.min(1, (targetKm - cumDist[segIdx]) / segLen)) : 0
+    const lat = p1[0] + (p2[0] - p1[0]) * t
+    const lng = p1[1] + (p2[1] - p1[1]) * t
+
+    // Compass bearing in degrees (0 = North, 90 = East)
+    const dLat = p2[0] - p1[0]
+    const dLng = (p2[1] - p1[1]) * Math.cos((lat * Math.PI) / 180)
+    const bearing = ((Math.atan2(dLng, dLat) * 180) / Math.PI + 360) % 360
+    if (Number.isFinite(lat) && Number.isFinite(lng) && Number.isFinite(bearing)) {
+      arrows.push({ lat, lng, bearing: Math.round(bearing) })
+    }
+  }
+  return arrows
 }
 
 /**
@@ -215,9 +403,9 @@ export function splitPolylineAtPoint(geometry, point, direction = 0) {
 
 /**
  * Computes walking time at 4.8 km/h (80 m/min), rounded up.
- * Returns { distanceMeters, walkMinutes, isUnder100m }.
+ * Returns { distanceMeters, walkMinutes, isUnder100m, isApproximate }.
  */
-export function computeWalkTime(fromPos, toPos) {
+export function computeWalkTime(fromPos, toPos, { approximateMultiplier = 1, isApproximate = false } = {}) {
   const fLat = Number(fromPos?.lat)
   const fLng = Number(fromPos?.lng)
   const tLat = Number(toPos?.lat)
@@ -225,12 +413,16 @@ export function computeWalkTime(fromPos, toPos) {
   if (![fLat, fLng, tLat, tLng].every(Number.isFinite)) {
     return null
   }
-  const distKm = haversine(fLat, fLng, tLat, tLng)
+  const mult = Number.isFinite(Number(approximateMultiplier)) && Number(approximateMultiplier) > 0
+    ? Number(approximateMultiplier)
+    : 1
+  const distKm = haversine(fLat, fLng, tLat, tLng) * mult
   const distanceMeters = Math.max(0, Math.round(distKm * 1000))
   const walkMinutes = Math.max(1, Math.ceil(distanceMeters / 80))
   return {
     distanceMeters,
     walkMinutes,
     isUnder100m: distanceMeters < 100,
+    isApproximate: Boolean(isApproximate || mult !== 1),
   }
 }

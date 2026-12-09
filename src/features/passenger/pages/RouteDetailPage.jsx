@@ -7,7 +7,10 @@ import { useDataStore } from '@/store/dataStore'
 import { useMapStore } from '@/store/mapStore'
 import { useLiveStore } from '@/store/liveStore'
 import { localName } from '@/lib/formatters'
-import { fetchDrivingRoute } from '@/lib/roadRouting'
+import { getRoutePathSync, getRoutePath } from '@/lib/roadRouting'
+import { snapStopsToPath } from '@/lib/geo'
+import { useAuthStore } from '@/store/authStore'
+import { supabase } from '@/lib/supabase'
 import RouteBadge from '@/components/ui/RouteBadge'
 import MapCard from '@/components/map/MapCard'
 import Skeleton from '@/components/ui/Skeleton'
@@ -20,6 +23,8 @@ export default function RouteDetailPage() {
   const { routes, routeStops, stops, schedules, loading: storeLoading, initData } = useDataStore()
   const { setRoute, setMarkers, fitBounds, clearMap } = useMapStore()
   const { trips, selectedTripId, setSelectedTripId } = useLiveStore()
+  const { profile } = useAuthStore()
+  const isAdmin = profile?.role === 'admin'
 
   const routeLiveTrips = useMemo(
     () => trips.filter((tr) => tr.route_id === id && tr.position?.lat != null && tr.position?.lng != null),
@@ -61,35 +66,37 @@ export default function RouteDetailPage() {
     if (orderedStops.length < 2) return
 
     let cancelled = false
-    const straightLine = orderedStops.map((item) => [item.stop.lat, item.stop.lng])
-    const markers = orderedStops.map((item, idx) => ({
-      id: item.stop.id,
-      lat: item.stop.lat,
-      lng: item.stop.lng,
-      type: idx === 0 ? 'pinA' : idx === orderedStops.length - 1 ? 'pinB' : 'stop',
-      label: item.stop.name_en,
-    }))
 
-    setMarkers(markers)
-
-    let precomputed = null
-    if (Array.isArray(route?.geometry) && route.geometry.length > 1) {
-      precomputed = route.geometry
-    } else if (route?.geometry?.coordinates && Array.isArray(route.geometry.coordinates)) {
-      precomputed = route.geometry.coordinates.map(([lng, lat]) => [lat, lng])
+    const applyPath = (pathCoords, isApprox) => {
+      const snappedStops = snapStopsToPath(orderedStops, pathCoords)
+      const markers = snappedStops.map((item, idx) => ({
+        id: item.stop.id,
+        lat: Number.isFinite(item.snappedLat) ? item.snappedLat : item.stop.lat,
+        lng: Number.isFinite(item.snappedLng) ? item.snappedLng : item.stop.lng,
+        type: idx === 0 ? 'pinA' : idx === orderedStops.length - 1 ? 'pinB' : 'stop',
+        label: item.stop.name_en,
+      }))
+      setMarkers(markers)
+      setRoute(pathCoords, '#0040FF', isApprox)
+      fitBounds(pathCoords)
     }
 
-    if (precomputed && precomputed.length > 1) {
-      setRoute(precomputed, '#0040FF', false)
-      fitBounds(precomputed)
-    } else {
-      setRoute(straightLine, '#0040FF', true)
-      fitBounds(straightLine)
+    const sync = getRoutePathSync(route, orderedStops)
+    applyPath(sync.polyline, sync.isApproximate)
 
-      fetchDrivingRoute(straightLine).then((res) => {
-        if (!cancelled && res?.polyline && res.polyline.length > 1) {
-          setRoute(res.polyline, '#0040FF', res.isApproximate)
-          fitBounds(res.polyline)
+    if (sync.isApproximate) {
+      const persistFn = isAdmin
+        ? async (rId, geojson) => {
+            await supabase.from('routes').update({ geometry: geojson }).eq('id', rId)
+          }
+        : null
+
+      getRoutePath(route, orderedStops, {
+        isAdmin,
+        persistRouteGeometry: persistFn,
+      }).then((res) => {
+        if (!cancelled && res?.polyline?.length >= 2 && !res.isApproximate) {
+          applyPath(res.polyline, false)
         }
       })
     }
@@ -99,7 +106,7 @@ export default function RouteDetailPage() {
       setSelectedTripId(null)
       clearMap()
     }
-  }, [orderedStops, route, setRoute, setMarkers, fitBounds, clearMap, setSelectedTripId])
+  }, [orderedStops, route, isAdmin, setRoute, setMarkers, fitBounds, clearMap, setSelectedTripId])
 
   if (!route && (storeLoading || stops.length === 0)) {
     return (

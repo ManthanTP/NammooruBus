@@ -189,6 +189,7 @@ export default function MapCard({
                 routeIdFilter={routeIdFilter}
                 allowTripHighlight={allowTripHighlight}
                 showUserBusLink={showUserBusLink}
+                isExpanded={true}
               />
 
               {/* Top Controls Overlay */}

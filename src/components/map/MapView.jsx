@@ -9,11 +9,33 @@ import { useLocationStore } from '@/store/locationStore'
 import { useDataStore } from '@/store/dataStore'
 import { useThemeStore } from '@/store/themeStore'
 import { TILE_PROVIDERS, DEFAULT_PROVIDER } from '@/lib/mapConfig'
-import { normalizePolylineCoords, splitPolylineAtPoint } from '@/lib/geo'
+import {
+  normalizePolylineCoords,
+  snapBusToPath,
+  snapStopsToPath,
+  sampleRouteArrows,
+} from '@/lib/geo'
 import { calculateBusEta } from '@/lib/eta'
-import { fetchDrivingRoute } from '@/lib/roadRouting'
+import { getRoutePathSync, getRoutePath } from '@/lib/roadRouting'
 import { localName } from '@/lib/formatters'
+import { useAuthStore } from '@/store/authStore'
+import { supabase } from '@/lib/supabase'
 import BusMarker from './BusMarker'
+
+function createDirectionArrowIcon(bearing = 0) {
+  return L.divIcon({
+    html: `
+      <div style="width:16px;height:16px;display:flex;align-items:center;justify-content:center;transform:rotate(${bearing}deg);pointer-events:none;">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+          <path d="M6 1.5L10.5 9.5L6 7.5L1.5 9.5L6 1.5Z" fill="#FFFFFF" stroke="#00136E" stroke-width="1.2" stroke-linejoin="round"/>
+        </svg>
+      </div>
+    `,
+    className: 'route-direction-arrow',
+    iconSize: [16, 16],
+    iconAnchor: [8, 8],
+  })
+}
 
 function escapeHtml(str) {
   return String(str || '')
@@ -242,7 +264,12 @@ function TileLayerWithFallback() {
   )
 }
 
-export default function MapView({ showUserBusLink = true, allowTripHighlight = true, routeIdFilter = null }) {
+export default function MapView({
+  showUserBusLink = true,
+  allowTripHighlight = true,
+  routeIdFilter = null,
+  isExpanded = false,
+}) {
   const { t, i18n } = useTranslation()
   const {
     polyline,
@@ -259,8 +286,11 @@ export default function MapView({ showUserBusLink = true, allowTripHighlight = t
   const { routes, routeStops, stops } = useDataStore()
   const { position: userPos, accuracy } = useLocationStore()
   const { resolvedTheme } = useThemeStore()
+  const { profile } = useAuthStore()
+  const isAdmin = profile?.role === 'admin'
   const isDarkOrBlue = resolvedTheme === 'dark' || resolvedTheme === 'blue'
   const isDark = resolvedTheme === 'dark'
+  const isBlue = resolvedTheme === 'blue'
 
   const lastMarkerTapRef = useRef(0)
   const lastFittedTripRef = useRef(null)
@@ -272,6 +302,8 @@ export default function MapView({ showUserBusLink = true, allowTripHighlight = t
   const defaultLng = !Number.isNaN(parsedLng) && Number.isFinite(parsedLng) ? parsedLng : 75.1240
 
   const casingColor = isDarkOrBlue ? (isDark ? '#0A0B10' : '#050B2E') : '#FFFFFF'
+  const coveredPathColor = isDark ? '#7F96BF' : isBlue ? '#8BA7E0' : '#9DB2D9'
+  const remainingLineColor = isDarkOrBlue ? '#2563EB' : '#0040FF'
   const activeRouteColor = isDarkOrBlue ? '#4C7DFF' : (routeColor || '#0040FF')
   const walkLegColor = isDarkOrBlue ? '#FFFFFF' : '#00136E'
 
@@ -301,45 +333,94 @@ export default function MapView({ showUserBusLink = true, allowTripHighlight = t
       ? { lat: Number(selectedTrip.position.lat), lng: Number(selectedTrip.position.lng) }
       : null
 
-  // Compute highlighted route split (covered vs remaining) + stops + next stop
-  const highlightData = useMemo(() => {
-    if (!selectedTrip || !selectedBusPos) return null
+  const highlightRouteId = selectedTrip?.route_id || null
+  const highlightRouteObj = useMemo(() => {
+    if (!highlightRouteId) return null
+    return routes.find((r) => r.id === highlightRouteId) || selectedTrip?.route || null
+  }, [highlightRouteId, routes, selectedTrip?.route])
 
-    const routeObj =
-      routes.find((r) => r.id === selectedTrip.route_id) ||
-      selectedTrip.route ||
-      null
-
-    const rStops = routeStops
-      .filter((rs) => rs.route_id === selectedTrip.route_id)
+  const highlightOrderedStops = useMemo(() => {
+    if (!highlightRouteId) return []
+    return routeStops
+      .filter((rs) => rs.route_id === highlightRouteId)
       .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
       .map((rs) => ({
         ...rs,
         stop: stops.find((s) => s.id === rs.stop_id) || null,
       }))
       .filter((rs) => rs.stop && Number.isFinite(Number(rs.stop.lat)) && Number.isFinite(Number(rs.stop.lng)))
+  }, [highlightRouteId, routeStops, stops])
 
-    const savedCoords = normalizePolylineCoords(routeObj?.geometry)
-    const cachedCoords = normalizePolylineCoords(osrmHighlightCache[selectedTrip.route_id])
-    const stopCoords = rStops.map((rs) => [Number(rs.stop.lat), Number(rs.stop.lng)])
+  // Fetch road-following OSRM path once per route when DB geometry is missing (stable across GPS updates!)
+  useEffect(() => {
+    if (!highlightRouteId || highlightOrderedStops.length < 2) return
 
-    const activeGeom =
-      savedCoords.length >= 2
-        ? savedCoords
-        : cachedCoords.length >= 2
-          ? cachedCoords
-          : stopCoords
+    const syncCheck = getRoutePathSync(highlightRouteObj, highlightOrderedStops)
+    if (!syncCheck.isApproximate) {
+      if (syncCheck.source === 'cache' && !osrmHighlightCache[highlightRouteId]) {
+        setOsrmHighlightCache((prev) => ({
+          ...prev,
+          [highlightRouteId]: syncCheck.polyline,
+        }))
+      }
+      return
+    }
 
-    const isApprox = savedCoords.length < 2 && cachedCoords.length < 2
+    if (osrmHighlightCache[highlightRouteId]?.length >= 2) return
 
-    if (activeGeom.length < 2) return null
+    let cancelled = false
+    const persistFn = isAdmin
+      ? async (rId, geojson) => {
+          await supabase.from('routes').update({ geometry: geojson }).eq('id', rId)
+        }
+      : null
 
-    const split = splitPolylineAtPoint(activeGeom, selectedBusPos, selectedTrip.direction || 0)
+    getRoutePath(highlightRouteObj, highlightOrderedStops, {
+      isAdmin,
+      persistRouteGeometry: persistFn,
+    }).then((res) => {
+      if (!cancelled && res?.polyline?.length >= 2 && !res.isApproximate) {
+        setOsrmHighlightCache((prev) => ({
+          ...prev,
+          [highlightRouteId]: res.polyline,
+        }))
+      }
+    })
 
+    return () => {
+      cancelled = true
+    }
+  }, [highlightRouteId, highlightRouteObj, highlightOrderedStops, isAdmin, osrmHighlightCache])
+
+  // Compute highlighted route split (covered behind vs remaining ahead) + snapped stops + next stop
+  const highlightData = useMemo(() => {
+    if (!selectedTrip || !selectedBusPos || highlightOrderedStops.length === 0) return null
+
+    const routeWithCache =
+      !highlightRouteObj?.geometry && osrmHighlightCache[selectedTrip.route_id]
+        ? { ...(highlightRouteObj || {}), geometry: osrmHighlightCache[selectedTrip.route_id] }
+        : highlightRouteObj
+
+    const resolvedPath = getRoutePathSync(routeWithCache, highlightOrderedStops)
+    const activeGeom = resolvedPath.polyline
+    const isApprox = resolvedPath.isApproximate
+
+    if (!activeGeom || activeGeom.length < 2) return null
+
+    const direction = selectedTrip.direction || 0
+    const directedGeom = direction === 1 ? [...activeGeom].reverse() : activeGeom
+    const directedStops = direction === 1 ? [...highlightOrderedStops].reverse() : highlightOrderedStops
+
+    const busSnap = snapBusToPath(selectedBusPos, activeGeom, 60, direction)
+    const snappedBusForEta = busSnap
+      ? { ...selectedTrip.position, lat: busSnap.projectedLat, lng: busSnap.projectedLng }
+      : selectedTrip.position
+
+    const snappedStops = snapStopsToPath(directedStops, directedGeom)
     const etaInfo = calculateBusEta({
-      busPosition: selectedTrip.position,
-      routeStops: rStops,
-      direction: selectedTrip.direction || 0,
+      busPosition: snappedBusForEta,
+      routeStops: highlightOrderedStops,
+      direction,
       positionHistory: positionsByTrip[selectedTrip.id] || [],
       speedHistory: speedsByTrip[selectedTrip.id] || [],
       routeGeometry: activeGeom,
@@ -347,42 +428,52 @@ export default function MapView({ showUserBusLink = true, allowTripHighlight = t
     })
 
     const nextStopId = etaInfo?.nextStop?.stop?.id || etaInfo?.nextStop?.stop_id || null
+    const directionArrows = sampleRouteArrows(busSnap?.remainingPath || directedGeom, 6)
 
     return {
-      routeObj,
-      fullCoords: activeGeom,
-      coveredPath: split.coveredPath,
-      remainingPath: split.remainingPath,
-      stops: rStops,
+      routeObj: highlightRouteObj,
+      fullCoords: directedGeom,
+      coveredPath: busSnap?.coveredPath || [],
+      remainingPath: busSnap?.remainingPath || directedGeom,
+      directionArrows,
+      busSnap,
+      stops: snappedStops,
       nextStopId,
       isApproximate: isApprox,
-      color: routeObj?.color || '#0040FF',
+      color: highlightRouteObj?.color || '#0040FF',
     }
-  }, [selectedTrip, selectedBusPos, routes, routeStops, stops, osrmHighlightCache, positionsByTrip, speedsByTrip])
+  }, [
+    selectedTrip,
+    selectedBusPos,
+    highlightRouteObj,
+    highlightOrderedStops,
+    osrmHighlightCache,
+    positionsByTrip,
+    speedsByTrip,
+  ])
 
-  // Fetch OSRM driving route fallback ONLY if route.geometry isn't cached in DB
-  useEffect(() => {
-    if (!selectedTrip?.route_id || !highlightData?.isApproximate) return
-    if (osrmHighlightCache[selectedTrip.route_id]) return
-    if (!highlightData.stops || highlightData.stops.length < 2) return
-
-    let cancelled = false
-    const waypoints = highlightData.stops.map((rs) => ({
-      lat: Number(rs.stop.lat),
-      lng: Number(rs.stop.lng),
-    }))
-    fetchDrivingRoute(waypoints).then((res) => {
-      if (!cancelled && res?.polyline?.length >= 2 && !res.isApproximate) {
-        setOsrmHighlightCache((prev) => ({
-          ...prev,
-          [selectedTrip.route_id]: res.polyline,
-        }))
+  // Precompute snapped bus marker coordinates for all visible buses within ~60m of their road path
+  const snappedBusCoordsById = useMemo(() => {
+    const out = {}
+    for (const tr of visibleTrips) {
+      if (highlightData && tr.id === selectedTripId && highlightData.busSnap) {
+        out[tr.id] = [highlightData.busSnap.displayLat, highlightData.busSnap.displayLng]
+        continue
       }
-    })
-    return () => {
-      cancelled = true
+      const rObj = routes.find((r) => r.id === tr.route_id) || tr.route
+      const rGeom = normalizePolylineCoords(rObj?.geometry || osrmHighlightCache[tr.route_id])
+      if (rGeom.length >= 2 && tr.position?.lat != null && tr.position?.lng != null) {
+        const snap = snapBusToPath(tr.position, rGeom, 60, tr.direction || 0)
+        if (snap) out[tr.id] = [snap.displayLat, snap.displayLng]
+      }
     }
-  }, [selectedTrip?.route_id, highlightData?.isApproximate, highlightData?.stops, osrmHighlightCache])
+    return out
+  }, [visibleTrips, highlightData, selectedTripId, routes, osrmHighlightCache])
+
+  const effectiveSelectedBusPos =
+    selectedTrip && snappedBusCoordsById[selectedTrip.id]
+      ? { lat: snappedBusCoordsById[selectedTrip.id][0], lng: snappedBusCoordsById[selectedTrip.id][1] }
+      : selectedBusPos
 
   // Fit bounds ONCE when a new bus highlight is selected (not on every live GPS tick!)
   useEffect(() => {
@@ -459,28 +550,29 @@ export default function MapView({ showUserBusLink = true, allowTripHighlight = t
         {/* Highlighted Live Bus Route Split (Covered behind vs Remaining ahead) */}
         {highlightData && (
           <>
-            {/* Covered part behind the bus (grey @ 25% opacity, default OFF) */}
+            {/* Covered part behind the bus: 5px dashed, clearly visible soft blue-grey at 68% opacity */}
             {showCoveredPath && highlightData.coveredPath.length > 1 && (
               <Polyline
                 positions={highlightData.coveredPath}
                 pathOptions={{
-                  color: '#94A3B8',
+                  color: coveredPathColor,
                   weight: 5,
-                  opacity: 0.25,
+                  dashArray: '8, 8',
+                  opacity: 0.68,
                   lineCap: 'round',
                   lineJoin: 'round',
                 }}
               />
             )}
 
-            {/* Remaining part ahead of the bus (bold solid brand blue + amber dash accent) */}
+            {/* Remaining part ahead of the bus: thick 7px solid brand blue with thin white casing + direction arrows */}
             {highlightData.remainingPath.length > 1 && (
               <>
                 <Polyline
                   positions={highlightData.remainingPath}
                   pathOptions={{
-                    color: casingColor,
-                    weight: 10,
+                    color: '#FFFFFF',
+                    weight: 9.5,
                     opacity: 0.95,
                     lineCap: 'round',
                     lineJoin: 'round',
@@ -489,38 +581,38 @@ export default function MapView({ showUserBusLink = true, allowTripHighlight = t
                 <Polyline
                   positions={highlightData.remainingPath}
                   pathOptions={{
-                    color: isDarkOrBlue ? '#4C7DFF' : '#0040FF',
-                    weight: 6.5,
+                    color: remainingLineColor,
+                    weight: 7,
                     opacity: 1,
                     lineCap: 'round',
                     lineJoin: 'round',
                   }}
                 />
-                <Polyline
-                  positions={highlightData.remainingPath}
-                  pathOptions={{
-                    color: '#FFB400',
-                    weight: 2,
-                    dashArray: '6, 10',
-                    opacity: 0.95,
-                    lineCap: 'round',
-                    lineJoin: 'round',
-                  }}
-                />
+                {highlightData.directionArrows?.map((arr, idx) => (
+                  <Marker
+                    key={`dir-arrow-${idx}`}
+                    position={[arr.lat, arr.lng]}
+                    icon={createDirectionArrowIcon(arr.bearing)}
+                    interactive={false}
+                    zIndexOffset={480}
+                  />
+                ))}
               </>
             )}
 
-            {/* Route Stops along highlighted line (next stop gets larger marker + label) */}
+            {/* Route Stops snapped to the road line (next stop gets larger marker + label) */}
             {highlightData.stops.map((rs, idx) => {
               const isNext = rs.stop.id === highlightData.nextStopId
               const isFirst = idx === 0
               const isLast = idx === highlightData.stops.length - 1
               const iconType = isNext ? 'nextStop' : isFirst ? 'pinA' : isLast ? 'pinB' : 'stop'
               const stopLabel = isNext ? localName(rs.stop, i18n.language) : rs.stop.name_en
+              const mLat = Number.isFinite(rs.snappedLat) ? rs.snappedLat : Number(rs.stop.lat)
+              const mLng = Number.isFinite(rs.snappedLng) ? rs.snappedLng : Number(rs.stop.lng)
               return (
                 <Marker
                   key={`hl-stop-${rs.stop.id}`}
-                  position={[Number(rs.stop.lat), Number(rs.stop.lng)]}
+                  position={[mLat, mLng]}
                   icon={createMarkerIcon(iconType, stopLabel, isDark)}
                   zIndexOffset={isNext ? 550 : 320}
                 />
@@ -699,11 +791,11 @@ export default function MapView({ showUserBusLink = true, allowTripHighlight = t
         )}
 
         {/* Dashed Amber Line Between You and Selected Bus on Live */}
-        {showUserBusLink && isValidUserPos && selectedBusPos && (
+        {showUserBusLink && isValidUserPos && effectiveSelectedBusPos && (
           <Polyline
             positions={[
               [uLat, uLng],
-              [selectedBusPos.lat, selectedBusPos.lng],
+              [effectiveSelectedBusPos.lat, effectiveSelectedBusPos.lng],
             ]}
             pathOptions={{
               color: '#FFB400',
@@ -739,6 +831,7 @@ export default function MapView({ showUserBusLink = true, allowTripHighlight = t
           <BusMarker
             key={trip.id}
             trip={trip}
+            snappedPosition={snappedBusCoordsById[trip.id] || null}
             isSelected={selectedTripId === trip.id}
             isNearest={trip.id === nearestTripId}
             isDimmed={Boolean(allowTripHighlight && selectedTripId && selectedTripId !== trip.id)}
@@ -750,10 +843,13 @@ export default function MapView({ showUserBusLink = true, allowTripHighlight = t
       {/* Soft overlay on basemap (only in light mode) */}
       {!isDarkOrBlue && <div className="absolute inset-0 bg-white/5 pointer-events-none z-[400]" />}
 
-      {/* Highlighted Route Controls (Show covered path toggle + Close highlight) */}
+      {/* Highlighted Route Controls (Show/Hide covered path toggle + Close highlight) */}
       {highlightData && (
         <div
-          className="absolute top-3 left-3 z-[450] flex items-center gap-1.5 pointer-events-auto"
+          className={`absolute left-3 z-[450] flex items-center gap-1.5 pointer-events-auto max-w-[calc(100%-72px)] ${
+            isExpanded ? 'top-16' : 'top-3'
+          }`}
+          style={isExpanded ? { marginTop: 'var(--safe-top, 0px)' } : undefined}
           onClick={(e) => e.stopPropagation()}
         >
           <button
@@ -762,14 +858,18 @@ export default function MapView({ showUserBusLink = true, allowTripHighlight = t
               e.stopPropagation()
               toggleCoveredPath()
             }}
-            className={`px-2.5 py-1.5 rounded-pill border text-[11px] font-bold shadow-soft flex items-center gap-1.5 transition cursor-pointer ${
+            className={`px-2.5 py-1.5 rounded-pill border text-[11px] font-bold shadow-soft flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
               showCoveredPath
                 ? 'bg-cobalt-500 text-white border-cobalt-500'
                 : 'bg-surface/95 text-text border-line hover:border-brand'
             }`}
           >
-            {showCoveredPath ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 text-muted" />}
-            <span>{t('live.show_covered_path', 'Show covered path')}</span>
+            {showCoveredPath ? <EyeOff className="w-3.5 h-3.5 shrink-0" /> : <Eye className="w-3.5 h-3.5 text-muted shrink-0" />}
+            <span>
+              {showCoveredPath
+                ? t('live.hide_covered_path', 'Hide covered path')
+                : t('live.show_covered_path', 'Show covered path')}
+            </span>
           </button>
 
           <button
@@ -780,7 +880,7 @@ export default function MapView({ showUserBusLink = true, allowTripHighlight = t
             }}
             aria-label={t('live.clear_highlight', 'Clear route highlight')}
             title={t('live.clear_highlight', 'Clear route highlight')}
-            className="w-7 h-7 rounded-full bg-surface/95 border border-line text-text hover:text-danger shadow-soft flex items-center justify-center transition cursor-pointer"
+            className="w-7 h-7 rounded-full bg-surface/95 border border-line text-text hover:text-danger shadow-soft flex items-center justify-center transition cursor-pointer shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>

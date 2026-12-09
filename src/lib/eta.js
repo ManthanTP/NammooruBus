@@ -379,3 +379,109 @@ export function calculateBusEta({
     progressPercent,
   }
 }
+
+/**
+ * Resolves ONE consistent boarding stop ("Your stop") used by both the blue banner
+ * and the selected bus card:
+ * 1) Searched journey boarding stop (`boardingStopId`) if on this route
+ * 2) Otherwise the nearest upcoming stop ahead of the bus along the route path
+ * Also returns bus ETA to both the bus's immediate next stop and the chosen boarding stop.
+ */
+export function resolveBoardingStop({
+  boardingStopId = null,
+  tripRouteStops = [],
+  direction = 0,
+  busPosition = null,
+  userPosition = null,
+  routeGeometry = null,
+  speedHistory = [],
+  positionHistory = [],
+  status = 'active',
+} = {}) {
+  const directed = getDirectedStops(tripRouteStops, direction).filter((rs) => {
+    const s = rs?.stop || rs
+    const lat = Number(s?.lat)
+    const lng = Number(s?.lng)
+    return Number.isFinite(lat) && Number.isFinite(lng)
+  })
+
+  if (directed.length === 0) {
+    return {
+      boardingStop: null,
+      isFromJourney: false,
+      nextStopEta: null,
+      boardingStopEta: null,
+    }
+  }
+
+  const nextStopEta = calculateBusEta({
+    busPosition,
+    routeStops: directed,
+    direction: 0, // already directed
+    speedHistory,
+    positionHistory,
+    routeGeometry,
+    status,
+  })
+
+  let boardingStop = null
+  let isFromJourney = false
+
+  if (boardingStopId) {
+    const chosen = directed.find(
+      (rs) => (rs.stop?.id || rs.stop_id || rs.id) === boardingStopId
+    )
+    if (chosen) {
+      boardingStop = chosen.stop || chosen
+      isFromJourney = true
+    }
+  }
+
+  const uLat = Number(userPosition?.lat)
+  const uLng = Number(userPosition?.lng)
+  const hasUserPos = Number.isFinite(uLat) && Number.isFinite(uLng)
+
+  if (!boardingStop && hasUserPos) {
+    const startIdx =
+      Number.isInteger(nextStopEta?.nextStopIndex) && nextStopEta.nextStopIndex >= 0
+        ? nextStopEta.nextStopIndex
+        : 0
+    const upcomingStops = directed.slice(startIdx)
+    const candidates = upcomingStops.length > 0 ? upcomingStops : directed
+
+    let minDist = Infinity
+    for (const rs of candidates) {
+      const s = rs.stop || rs
+      const d = haversine(uLat, uLng, Number(s.lat), Number(s.lng))
+      if (d < minDist) {
+        minDist = d
+        boardingStop = s
+      }
+    }
+  }
+
+  if (!boardingStop) {
+    boardingStop = nextStopEta?.nextStop?.stop || nextStopEta?.nextStop || directed[0]?.stop || directed[0]
+  }
+
+  const targetId = boardingStop?.id || boardingStop?.stop_id
+  const boardingStopEta = targetId
+    ? calculateBusEta({
+        busPosition,
+        routeStops: directed,
+        direction: 0, // already directed
+        targetStopId: targetId,
+        speedHistory,
+        positionHistory,
+        routeGeometry,
+        status,
+      })
+    : nextStopEta
+
+  return {
+    boardingStop,
+    isFromJourney,
+    nextStopEta,
+    boardingStopEta,
+  }
+}

@@ -22,7 +22,9 @@ import { useToastStore, toast } from '@/components/ui/Toast'
 import { calculateBusEta } from '@/lib/eta'
 import { localName } from '@/lib/formatters'
 import { findRoutes } from '@/lib/routeFinder'
-import { fetchDrivingRoute, fetchWalkingRoute } from '@/lib/roadRouting'
+import { getRoutePath, fetchWalkingRoute } from '@/lib/roadRouting'
+import { snapPointToPath } from '@/lib/geo'
+import { supabase } from '@/lib/supabase'
 import RouteBadge from '@/components/ui/RouteBadge'
 import CrowdMeter from '@/components/ui/CrowdMeter'
 import SosButton from '@/components/ui/SosButton'
@@ -36,7 +38,8 @@ export default function JourneyPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const [searchParams] = useSearchParams()
-  const { user } = useAuthStore()
+  const { user, profile } = useAuthStore()
+  const isAdmin = profile?.role === 'admin'
   const { stops, routes, routeStops, schedules, fareConfig, loading: storeLoading, initData } = useDataStore()
   const { setJourneyLegs, setMarkers, fitBounds, setBounds, clearMap } = useMapStore()
   const { isSaved, saveTrip, removeTrip, initSaved } = useSavedStore()
@@ -187,18 +190,8 @@ export default function JourneyPage() {
 
         const firstLeg = journey.legs[0]
         const lastLeg = journey.legs[journey.legs.length - 1]
-
-        // Origin Marker (A)
-        if (firstLeg?.fromStop?.lat) {
-          markers.push({
-            id: 'pinA',
-            lat: Number(firstLeg.fromStop.lat),
-            lng: Number(firstLeg.fromStop.lng),
-            type: 'pinA',
-            label: 'A',
-          })
-          boundsCoords.push([Number(firstLeg.fromStop.lat), Number(firstLeg.fromStop.lng)])
-        }
+        let firstBusPolyline = null
+        let lastBusPolyline = null
 
         // Optional Walk Leg from user location to boarding stop
         if (
@@ -211,7 +204,7 @@ export default function JourneyPage() {
           const walkResult = await fetchWalkingRoute(
             { lat: Number(userPos.lat), lng: Number(userPos.lng) },
             { lat: Number(firstLeg.fromStop.lat), lng: Number(firstLeg.fromStop.lng) },
-            { signal: ac.signal }
+            { signal: ac.signal, stopId: firstLeg.fromStop.id }
           )
           if (walkResult?.polyline?.length >= 2) {
             calculatedLegs.push({
@@ -226,21 +219,15 @@ export default function JourneyPage() {
           }
         }
 
+        const persistFn = isAdmin
+          ? async (rId, geojson) => {
+              await supabase.from('routes').update({ geometry: geojson }).eq('id', rId)
+            }
+          : null
+
         // Process each bus leg & transfer
         for (let i = 0; i < journey.legs.length; i++) {
           const leg = journey.legs[i]
-
-          // Transfer pin between legs
-          if (i > 0 && leg.fromStop?.lat) {
-            markers.push({
-              id: `transfer-${i}`,
-              lat: Number(leg.fromStop.lat),
-              lng: Number(leg.fromStop.lng),
-              type: 'transfer',
-              label: '⇄',
-            })
-            boundsCoords.push([Number(leg.fromStop.lat), Number(leg.fromStop.lng)])
-          }
 
           // Transfer walking leg if transfer stops are distinct
           if (i > 0) {
@@ -255,7 +242,7 @@ export default function JourneyPage() {
               const transferWalk = await fetchWalkingRoute(
                 { lat: Number(prevLeg.toStop.lat), lng: Number(prevLeg.toStop.lng) },
                 { lat: Number(leg.fromStop.lat), lng: Number(leg.fromStop.lng) },
-                { signal: ac.signal }
+                { signal: ac.signal, stopId: leg.fromStop.id }
               )
               if (transferWalk?.polyline?.length >= 2) {
                 calculatedLegs.push({
@@ -295,24 +282,17 @@ export default function JourneyPage() {
             legStops = [leg.fromStop, leg.toStop]
           }
 
-          // Check if route has pre-calculated geometry
-          let busPolyline = null
-          let isApprox = false
-
-          if (leg.route?.geometry?.coordinates && Array.isArray(leg.route.geometry.coordinates)) {
-            // GeoJSON LineString [lng, lat] -> [lat, lng]
-            busPolyline = leg.route.geometry.coordinates.map(([lng, lat]) => [lat, lng])
-          } else {
-            const waypoints = legStops.map((s) => ({
-              lat: Number(s.lat),
-              lng: Number(s.lng),
-            }))
-            const driving = await fetchDrivingRoute(waypoints, { signal: ac.signal })
-            busPolyline = driving.polyline
-            isApprox = driving.isApproximate
-          }
+          const resolved = await getRoutePath(leg.route, legStops, {
+            isAdmin,
+            persistRouteGeometry: persistFn,
+            signal: ac.signal,
+          })
+          const busPolyline = resolved.polyline
+          const isApprox = resolved.isApproximate
 
           if (busPolyline && busPolyline.length >= 2) {
+            if (i === 0) firstBusPolyline = busPolyline
+            if (i === journey.legs.length - 1) lastBusPolyline = busPolyline
             calculatedLegs.push({
               type: 'bus',
               polyline: busPolyline,
@@ -321,18 +301,58 @@ export default function JourneyPage() {
             })
             busPolyline.forEach(([lat, lng]) => boundsCoords.push([lat, lng]))
           }
+
+          // Transfer pin between legs (snapped to road polyline)
+          if (i > 0 && leg.fromStop?.lat) {
+            const snappedTx = snapPointToPath(
+              { lat: Number(leg.fromStop.lat), lng: Number(leg.fromStop.lng) },
+              busPolyline || []
+            )
+            markers.push({
+              id: `transfer-${i}`,
+              lat: snappedTx?.lat ?? Number(leg.fromStop.lat),
+              lng: snappedTx?.lng ?? Number(leg.fromStop.lng),
+              type: 'transfer',
+              label: '⇄',
+            })
+            boundsCoords.push([snappedTx?.lat ?? Number(leg.fromStop.lat), snappedTx?.lng ?? Number(leg.fromStop.lng)])
+          }
         }
 
-        // Destination Marker (B)
+        // Origin Marker (A) snapped to first bus leg polyline
+        if (firstLeg?.fromStop?.lat) {
+          const snappedA = snapPointToPath(
+            { lat: Number(firstLeg.fromStop.lat), lng: Number(firstLeg.fromStop.lng) },
+            firstBusPolyline || []
+          )
+          const aLat = snappedA?.lat ?? Number(firstLeg.fromStop.lat)
+          const aLng = snappedA?.lng ?? Number(firstLeg.fromStop.lng)
+          markers.push({
+            id: 'pinA',
+            lat: aLat,
+            lng: aLng,
+            type: 'pinA',
+            label: 'A',
+          })
+          boundsCoords.push([aLat, aLng])
+        }
+
+        // Destination Marker (B) snapped to last bus leg polyline
         if (lastLeg?.toStop?.lat) {
+          const snappedB = snapPointToPath(
+            { lat: Number(lastLeg.toStop.lat), lng: Number(lastLeg.toStop.lng) },
+            lastBusPolyline || []
+          )
+          const bLat = snappedB?.lat ?? Number(lastLeg.toStop.lat)
+          const bLng = snappedB?.lng ?? Number(lastLeg.toStop.lng)
           markers.push({
             id: 'pinB',
-            lat: Number(lastLeg.toStop.lat),
-            lng: Number(lastLeg.toStop.lng),
+            lat: bLat,
+            lng: bLng,
             type: 'pinB',
             label: 'B',
           })
-          boundsCoords.push([Number(lastLeg.toStop.lat), Number(lastLeg.toStop.lng)])
+          boundsCoords.push([bLat, bLng])
         }
 
         setMarkers(markers)
@@ -357,7 +377,7 @@ export default function JourneyPage() {
       ac.abort()
       clearMap()
     }
-  }, [journey, routeStops, stops, userPos, setJourneyLegs, setMarkers, fitBounds, setBounds, clearMap])
+  }, [journey, routeStops, stops, userPos, isAdmin, setJourneyLegs, setMarkers, fitBounds, setBounds, clearMap])
 
   const fromStop = journey?.legs?.[0]?.fromStop
   const toStop = journey?.legs?.[journey?.legs?.length - 1]?.toStop

@@ -65,9 +65,14 @@ function createBusDivIcon(trip, isSelected, isNearest = false, isDimmed = false)
   })
 }
 
-export default function BusMarker({ trip, isSelected, isNearest = false, isDimmed = false, onClick }) {
-  const lat = Number(trip?.position?.lat)
-  const lng = Number(trip?.position?.lng)
+export default function BusMarker({ trip, snappedPosition = null, isSelected, isNearest = false, isDimmed = false, onClick }) {
+  const rawLat = Number(trip?.position?.lat)
+  const rawLng = Number(trip?.position?.lng)
+  const snapLat = Array.isArray(snappedPosition) ? Number(snappedPosition[0]) : Number(snappedPosition?.lat)
+  const snapLng = Array.isArray(snappedPosition) ? Number(snappedPosition[1]) : Number(snappedPosition?.lng)
+
+  const lat = Number.isFinite(snapLat) ? snapLat : rawLat
+  const lng = Number.isFinite(snapLng) ? snapLng : rawLng
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
 
   const icon = createBusDivIcon(trip, isSelected, isNearest, isDimmed)

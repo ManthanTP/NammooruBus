@@ -20,9 +20,9 @@ import { useMapStore } from '@/store/mapStore'
 import { useAuthStore } from '@/store/authStore'
 import { useLocationStore } from '@/store/locationStore'
 import { useToastStore } from '@/components/ui/Toast'
-import { calculateBusEta } from '@/lib/eta'
 import { localName } from '@/lib/formatters'
-import { computeWalkTime, haversine } from '@/lib/geo'
+import { haversine } from '@/lib/geo'
+import { useBoardingComparison, formatDistanceLabel } from '@/hooks/useBoardingComparison'
 import RouteBadge from '@/components/ui/RouteBadge'
 import CrowdMeter from '@/components/ui/CrowdMeter'
 import Countdown from '@/components/ui/Countdown'
@@ -41,11 +41,9 @@ export default function LivePage() {
   const tripParam = searchParams.get('trip')
 
   const { user } = useAuthStore()
-  const { routeStops, stops, schedules } = useDataStore()
+  const { routes, routeStops, stops, schedules } = useDataStore()
   const {
     trips,
-    speedsByTrip,
-    positionsByTrip,
     selectedTripId,
     setSelectedTripId,
     isReconnecting,
@@ -132,39 +130,21 @@ export default function LivePage() {
   const isLocationDenied =
     locationStatus === 'denied' || locationStatus === 'unavailable' || !hasValidUserPos
 
+  const comparison = useBoardingComparison({
+    userPos,
+    selectedTrip,
+    stops,
+    routeStops,
+    routes,
+    schedules,
+    trips,
+    boardingStopId: chosenBoardingStopId,
+  })
+
   const tripDetails = useMemo(() => {
-    if (!selectedTrip || !selectedTrip.position) return null
+    if (!selectedTrip || !selectedTrip.position || !comparison?.nextStopEta) return null
 
-    const rStops = routeStops
-      .filter((rs) => rs.route_id === selectedTrip.route_id)
-      .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
-      .map((rs) => ({
-        ...rs,
-        stop: stops.find((s) => s.id === rs.stop_id) || { id: rs.stop_id, name_en: 'Stop' },
-      }))
-
-    if (rStops.length === 0) return null
-
-    // Next stop ETA (targetStopId omitted -> returns ETA to nextStop)
-    const etaResult = calculateBusEta({
-      busPosition: selectedTrip.position,
-      routeStops: rStops,
-      direction: selectedTrip.direction || 0,
-      positionHistory: positionsByTrip[selectedTrip.id] || [],
-      speedHistory: speedsByTrip[selectedTrip.id] || [],
-      routeGeometry: selectedTrip.route?.geometry,
-      status: selectedTrip.status,
-    })
-
-    const nextStopObj = etaResult.nextStop?.stop || null
-    const walkToNextStop =
-      hasValidUserPos && nextStopObj?.lat != null && nextStopObj?.lng != null
-        ? computeWalkTime(
-            { lat: Number(userPos.lat), lng: Number(userPos.lng) },
-            { lat: Number(nextStopObj.lat), lng: Number(nextStopObj.lng) }
-          )
-        : null
-
+    const etaResult = comparison.nextStopEta
     const now = Date.now()
     const updatedAt = selectedTrip.position?.updated_at
       ? new Date(selectedTrip.position.updated_at).getTime()
@@ -173,16 +153,17 @@ export default function LivePage() {
 
     return {
       nextStop: etaResult.nextStop,
+      boardingStop: comparison.boardingStop,
       etaMinutes: Number.isFinite(etaResult.etaMinutes) ? etaResult.etaMinutes : 1,
       progressPercent: Number.isFinite(etaResult.progressPercent) ? Math.round(etaResult.progressPercent) : 0,
       isRealSpeed: etaResult.isRealSpeed,
       displaySpeedKmh: etaResult.displaySpeedKmh,
       isStationary: etaResult.isStationary,
-      walkToNextStop,
+      walkInfo: hasValidUserPos ? comparison.walkInfo : null,
       isStale: ageSeconds > 60,
       ageMinutes: Math.floor(ageSeconds / 60),
     }
-  }, [selectedTrip, routeStops, stops, userPos, hasValidUserPos, positionsByTrip, speedsByTrip])
+  }, [selectedTrip, comparison, hasValidUserPos])
 
   const filterChips = useMemo(() => {
     const list = [{ key: 'all', code: t('live.all_buses', 'All Buses') }]
@@ -342,34 +323,52 @@ export default function LivePage() {
               <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
                 {selectedTrip.breakdown_note
-                  ? `${t('live.breakdown_notice', 'Bus breakdown')}: ${selectedTrip.breakdown_note}`
+                  ? t('live.breakdown_notice', {
+                      note: selectedTrip.breakdown_note,
+                      defaultValue: `Breakdown: ${selectedTrip.breakdown_note}`,
+                    })
                   : t('live.breakdown_notice_default', 'This bus has reported a breakdown. Arrival times are delayed.')}
               </span>
             </div>
           )}
 
-          {selectedTrip.status === 'delayed' && (
-            <div className="p-2.5 bg-amber-100/70 dark:bg-amber-950/40 border border-amber-500/30 rounded-[12px] text-xs text-[#7A4D00] dark:text-amber-200 font-semibold flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>
-                {selectedTrip.delay_reason || selectedTrip.delay_minutes
-                  ? `${t('live.delay_notice', 'Bus delayed')}${selectedTrip.delay_minutes ? ` (~${selectedTrip.delay_minutes} min)` : ''}${selectedTrip.delay_reason ? `: ${selectedTrip.delay_reason}` : ''}`
-                  : t('live.delay_notice_default', 'This bus is currently running behind schedule.')}
-              </span>
-            </div>
-          )}
+          {selectedTrip.status === 'delayed' && (() => {
+            const minNum = Number(selectedTrip.delay_minutes)
+            const timeNote = Number.isFinite(minNum) && minNum > 0
+              ? t('live.about_minutes', { mins: minNum, defaultValue: `about ${minNum} min` })
+              : ''
+            let formattedNote = ''
+            if (selectedTrip.delay_reason && timeNote) {
+              formattedNote = `${selectedTrip.delay_reason} (${timeNote})`
+            } else {
+              formattedNote = selectedTrip.delay_reason || timeNote
+            }
+            return (
+              <div className="p-2.5 bg-amber-100/70 dark:bg-amber-950/40 border border-amber-500/30 rounded-[12px] text-xs text-[#7A4D00] dark:text-amber-200 font-semibold flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  {formattedNote
+                    ? t('live.delay_notice', {
+                        note: formattedNote,
+                        defaultValue: `Delay advisory: ${formattedNote}`,
+                      })
+                    : t('live.delay_notice_default', 'This bus is currently running behind schedule.')}
+                </span>
+              </div>
+            )
+          })()}
 
-          {/* Next stop + Bus ETA to Next Stop + Walk to this stop */}
+          {/* Next stop of the bus + Walk to your boarding stop */}
           <div className="p-3 bg-sky-50 dark:bg-surface-2 rounded-[14px] flex items-center justify-between gap-3 border border-line">
             <div className="min-w-0 flex-1 space-y-0.5">
               <span className="text-[10px] font-bold uppercase tracking-wider text-muted block">
-                {t('live.next_stop', 'Next Stop')}
+                {t('live.next_stop_of_bus', 'Next stop of the bus')}
               </span>
               <p className="text-xs font-bold text-ink-950 truncate font-heading">
                 {localName(tripDetails.nextStop?.stop, i18n.language) || t('live.approaching_stop', 'Approaching stop')}
               </p>
 
-              {/* Walk to this stop OR Turn on location hint */}
+              {/* Walk to your consistent boarding stop OR Turn on location hint */}
               {isLocationDenied ? (
                 <button
                   type="button"
@@ -379,19 +378,31 @@ export default function LivePage() {
                   <MapPinOff className="w-3 h-3" />
                   <span>{t('live.turn_on_location', 'Turn on location')}</span>
                 </button>
-              ) : tripDetails.walkToNextStop ? (
-                <span className="text-[11px] text-muted font-medium flex items-center gap-1 mt-0.5">
+              ) : tripDetails.walkInfo ? (
+                <span className="text-[11px] text-muted font-medium flex items-center gap-1 flex-wrap mt-0.5">
                   <Footprints className="w-3 h-3 text-cobalt-500 shrink-0" />
                   <span>
-                    {tripDetails.walkToNextStop.isUnder100m
-                      ? t('live.walk_to_stop_meters', {
-                          meters: tripDetails.walkToNextStop.distanceMeters,
-                          defaultValue: `Walk to this stop: ${tripDetails.walkToNextStop.distanceMeters} m`,
+                    {tripDetails.boardingStop?.id &&
+                    tripDetails.nextStop?.stop?.id &&
+                    tripDetails.boardingStop.id !== tripDetails.nextStop.stop.id
+                      ? t('live.walk_to_named_stop', {
+                          stop: localName(tripDetails.boardingStop, i18n.language),
+                          min: tripDetails.walkInfo.walkMinutes,
+                          dist: formatDistanceLabel(tripDetails.walkInfo.distanceMeters),
+                          defaultValue: `Walk to ${localName(tripDetails.boardingStop, i18n.language)}: ${tripDetails.walkInfo.walkMinutes} min (${formatDistanceLabel(tripDetails.walkInfo.distanceMeters)})`,
                         })
-                      : t('live.walk_to_stop_min', {
-                          min: tripDetails.walkToNextStop.walkMinutes,
-                          defaultValue: `Walk to this stop: ${tripDetails.walkToNextStop.walkMinutes} min`,
-                        })}
+                      : tripDetails.walkInfo.isUnder100m
+                        ? t('live.walk_to_stop_meters', {
+                            meters: tripDetails.walkInfo.distanceMeters,
+                            defaultValue: `Walk to this stop: ${tripDetails.walkInfo.distanceMeters} m`,
+                          })
+                        : t('live.walk_to_stop_min', {
+                            min: tripDetails.walkInfo.walkMinutes,
+                            defaultValue: `Walk to this stop: ${tripDetails.walkInfo.walkMinutes} min`,
+                          })}
+                    {tripDetails.walkInfo.isApproximate
+                      ? ` (${t('live.approx_short', 'approx')})`
+                      : ''}
                   </span>
                 </span>
               ) : null}
