@@ -105,16 +105,26 @@ export function toGeoJsonLineString(polyline = []) {
   }
 }
 
+function isDegenerateRouteGeometry(coords, waypoints) {
+  if (!Array.isArray(coords) || coords.length < 2) return true
+  // Real OSRM driving routes across 3+ city stops always have > stopCount + 2 vertices;
+  // a previously saved straight-line fallback (e.g. 6 pts for 5 stops) should re-fetch OSRM.
+  if (Array.isArray(waypoints) && waypoints.length >= 3 && coords.length <= waypoints.length + 2) {
+    return true
+  }
+  return false
+}
+
 /**
  * Synchronous single source of truth for route path:
- * 1) Stored DB `route.geometry`
+ * 1) Stored DB `route.geometry` (ignoring degenerate straight-line fallbacks)
  * 2) Memory / localStorage cached OSRM path for the ordered stops
  * 3) Straight-line stops fallback (`isApproximate: true`)
  */
 export function getRoutePathSync(route, orderedStops = []) {
   const validWaypoints = (orderedStops || []).map(normalizeCoord).filter(Boolean)
   const stored = normalizePolylineCoords(route?.geometry, validWaypoints)
-  if (stored.length >= 2) {
+  if (stored.length >= 2 && !isDegenerateRouteGeometry(stored, validWaypoints)) {
     return {
       polyline: stored,
       isApproximate: false,

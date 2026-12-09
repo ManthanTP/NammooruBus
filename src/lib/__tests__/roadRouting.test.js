@@ -287,4 +287,35 @@ describe('Road Routing (OSRM Integration & Fallback)', () => {
     expect(persistMock.mock.calls[0][1].type).toBe('LineString')
     expect(persistMock.mock.calls[0][1].coordinates[0]).toEqual([75.1383, 15.3575])
   })
+
+  it('ignores degenerate 6-point straight-line DB geometry for a 5-stop route and fetches OSRM', async () => {
+    const fiveStops = [
+      { lat: 15.3575, lng: 75.1383 },
+      { lat: 15.3695, lng: 75.1265 },
+      { lat: 15.3755, lng: 75.1220 },
+      { lat: 15.3810, lng: 75.1180 },
+      { lat: 15.3617, lng: 75.0849 },
+    ]
+    const routeWithStraightFallback = {
+      id: 'r-12-degenerate',
+      geometry: {
+        type: 'LineString',
+        coordinates: fiveStops.concat(fiveStops[4]).map((s) => [s.lng, s.lat]),
+      },
+    }
+
+    const denseCoords = Array.from({ length: 20 }, (_, i) => [75.1383 - i * 0.002, 15.3575 + i * 0.001])
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        code: 'Ok',
+        routes: [{ geometry: { type: 'LineString', coordinates: denseCoords }, distance: 8400 }],
+      }),
+    })
+
+    const res = await getRoutePath(routeWithStraightFallback, fiveStops)
+    expect(res.source).toBe('osrm')
+    expect(res.isApproximate).toBe(false)
+    expect(res.polyline).toHaveLength(20)
+  })
 })

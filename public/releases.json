@@ -1,5 +1,31 @@
 [
   {
+    "versionName": "1.0.8",
+    "versionCode": 9,
+    "releasedAt": "2026-12-09",
+    "apkUrl": "/downloads/nammooru-bus.apk",
+    "apkSize": "7.3 MB",
+    "downloadPage": "/#app",
+    "whatsNewPage": "/whats-new",
+    "title": {
+      "en": "Release v1.0.8 - Stabilize",
+      "kn": "ಆವೃತ್ತಿ v1.0.8 - ಸ್ಥಿರ ಆವೃತ್ತಿ"
+    },
+    "notes": {
+      "en": [
+        "Road-following route paths & snapped markers",
+        "Visible covered route path & direction arrows",
+        "Consistent walking distance to your boarding stop",
+        "Fixed Delay advisory text placeholder"
+      ],
+      "kn": [
+        "ಲೈವ್ ಬಸ್ ETA, ಮುಂದಿನ ನಿಲ್ದಾಣ ಮತ್ತು ಮಾರ್ಗ ಹೈಲೈಟ್ ಸುಧಾರಣೆಗಳು",
+        "ವಿಳಂಬ, ಬಸ್ ತೊಂದರೆ ಮತ್ತು ಜನಸಂದಣಿ ವರದಿಗಳು",
+        "ಪ್ರತ್ಯೇಕ ಚಾಲಕ ಸೈನ್-ಅಪ್, ಬಸ್ ನೋಂದಣಿ ತಪಾಸಣೆ ಮತ್ತು ಲಾಗಿನ್ ಸುಧಾರಣೆಗಳು"
+      ]
+    }
+  },
+  {
     "versionName": "1.0.7",
     "versionCode": 8,
     "releasedAt": "2026-12-09",
@@ -32,7 +58,6 @@
     "releasedAt": "2026-11-27",
     "apkUrl": "/downloads/nammooru-bus.apk",
     "apkSize": "7.3 MB",
-    "sha256": "404d7b8345915c205ec3012b77812cd6618d535e42a060a278263bd028822f6c",
     "sha256": "bbf90feae526e9dfcd1a5ca5e9dc5c2dc89e17eb6afcf0b4f80f5e416ad5900a",
     "downloadPage": "/#app",
     "whatsNewPage": "/whats-new",
@@ -59,7 +84,6 @@
     "releasedAt": "2026-11-24",
     "apkUrl": "/downloads/nammooru-bus.apk",
     "apkSize": "7.3 MB",
-    "sha256": "7a8dd06734139510d0db525b6d47f3ea25b67eb25205ad6488cb1a22c01155f4",
     "sha256": "bbf90feae526e9dfcd1a5ca5e9dc5c2dc89e17eb6afcf0b4f80f5e416ad5900a",
     "downloadPage": "/#app",
     "whatsNewPage": "/whats-new",

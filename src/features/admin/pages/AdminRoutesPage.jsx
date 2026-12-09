@@ -21,8 +21,11 @@ import DataTable from '../components/DataTable'
 import ConfirmDialog from '../components/ConfirmDialog'
 import RouteBadge from '@/components/ui/RouteBadge'
 
-function hasValidRoadPath(route) {
-  return normalizePolylineCoords(route?.geometry).length >= 2
+function hasValidRoadPath(route, stopsCount = 0) {
+  const pts = normalizePolylineCoords(route?.geometry)
+  if (pts.length < 2) return false
+  if (stopsCount >= 3 && pts.length <= stopsCount + 2) return false
+  return true
 }
 
 export default function AdminRoutesPage() {
@@ -51,11 +54,14 @@ export default function AdminRoutesPage() {
       if (error) throw error
 
       const formatted = (data || [])
-        .map((r) => ({
-          ...r,
-          stops_count: r.route_stops?.[0]?.count || 0,
-          has_road_path: hasValidRoadPath(r),
-        }))
+        .map((r) => {
+          const stopsCount = r.route_stops?.[0]?.count || 0
+          return {
+            ...r,
+            stops_count: stopsCount,
+            has_road_path: hasValidRoadPath(r, stopsCount),
+          }
+        })
         .sort((a, b) => {
           if (a.has_road_path !== b.has_road_path) {
             return a.has_road_path ? 1 : -1 // Missing paths listed on top
