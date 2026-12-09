@@ -1,11 +1,13 @@
 import { useState, useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, CheckCircle2, ShieldAlert, Power, Users, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ShieldAlert, Power, Users, X, GitBranch, RotateCw } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { useDataStore } from '@/store/dataStore'
 import { startTracking, stopTracking } from '@/lib/tracker'
 import { calculateBusEta } from '@/lib/eta'
+import { advanceTripTrackerState } from '@/lib/tripTracker'
+import { getRoutePathSync } from '@/lib/roadRouting'
 import { haversine } from '@/lib/geo'
 import { localName } from '@/lib/formatters'
 import { toast } from '@/components/ui/Toast'
@@ -30,15 +32,24 @@ export default function DriverTripPage() {
   const [isEnding, setIsEnding] = useState(false)
   const [wakeLockWarning, setWakeLockWarning] = useState(false)
 
-  // Delay / Breakdown Event Modal State
+  // Delay / Breakdown / Diversion Event Modal State
   const [eventModal, setEventModal] = useState({ open: false, type: 'delayed' })
   const [delayReason, setDelayReason] = useState('')
   const [delayMinutes, setDelayMinutes] = useState('')
   const [breakdownNote, setBreakdownNote] = useState('')
+  const [diversionNote, setDiversionNote] = useState('')
   const [eventSaving, setEventSaving] = useState(false)
+  const [trackerState, setTrackerState] = useState(null)
 
   const lastCoordsRef = useRef(null)
   const distanceKmRef = useRef(0)
+  const trackerStateRef = useRef(null)
+  const offRouteEventIdRef = useRef(null)
+  const tripDirectionRef = useRef(trip?.direction || 0)
+
+  useEffect(() => {
+    tripDirectionRef.current = trip?.direction || 0
+  }, [trip?.direction])
 
   // Load trip from database if navigated directly
   useEffect(() => {
@@ -110,7 +121,38 @@ export default function DriverTripPage() {
     return () => document.removeEventListener('visibilitychange', handleVisibility)
   }, [])
 
-  // Start GPS Tracker & accumulate traveled distance
+  const recordOffRouteTransition = async (type, maxDistM = 0) => {
+    if (!trip?.id) return
+    try {
+      if (type === 'start') {
+        const { data: evId, error: rpcErr } = await supabase.rpc('driver_record_trip_event', {
+          p_trip: trip.id,
+          p_event_type: 'off_route',
+          p_note: 'Deviated > 100m from saved route',
+          p_max_distance_m: Math.round(maxDistM || 0),
+        })
+        if (!rpcErr && evId) {
+          offRouteEventIdRef.current = evId
+        } else if (rpcErr) {
+          await supabase.from('trips').update({ is_off_route: true, off_route_since: new Date().toISOString() }).eq('id', trip.id)
+        }
+      } else if (type === 'end') {
+        const { error: closeErr } = await supabase.rpc('driver_close_off_route_event', {
+          p_trip: trip.id,
+          p_event_id: offRouteEventIdRef.current || null,
+          p_max_distance_m: Math.round(maxDistM || 0),
+        })
+        if (closeErr) {
+          await supabase.from('trips').update({ is_off_route: false, off_route_since: null }).eq('id', trip.id)
+        }
+        offRouteEventIdRef.current = null
+      }
+    } catch (_) {
+      // Non-fatal off-route telemetry failure
+    }
+  }
+
+  // Start GPS Tracker & accumulate traveled distance + stateful route progress
   useEffect(() => {
     if (!trip?.id) return
 
@@ -133,6 +175,39 @@ export default function DriverTripPage() {
             }
           }
           lastCoordsRef.current = { lat, lng }
+
+          // Advance stateful route progress & off-route detector
+          const rStops = routeStops
+            .filter((rs) => rs.route_id === trip.route_id)
+            .map((rs) => ({
+              ...rs,
+              stop: stops.find((s) => s.id === rs.stop_id) || { id: rs.stop_id, name_en: 'Stop' },
+            }))
+            .filter((rs) => rs.stop?.lat != null && rs.stop?.lng != null)
+
+          if (rStops.length > 0) {
+            const routePath = getRoutePathSync(trip.route, rStops).polyline
+            const prevT = trackerStateRef.current
+            const nextT = advanceTripTrackerState(
+              prevT,
+              {
+                tripId: trip.id,
+                lat,
+                lng,
+                updatedAt: new Date().toISOString(),
+                direction: tripDirectionRef.current,
+              },
+              { routeGeometry: routePath, routeStops: rStops }
+            )
+            trackerStateRef.current = nextT
+            setTrackerState(nextT)
+
+            if (prevT?.routeState !== 'OFF_ROUTE' && nextT.routeState === 'OFF_ROUTE') {
+              recordOffRouteTransition('start', nextT.maxOffRouteMeters)
+            } else if (prevT?.routeState === 'OFF_ROUTE' && nextT.routeState === 'ON_ROUTE') {
+              recordOffRouteTransition('end', prevT.maxOffRouteMeters)
+            }
+          }
         }
 
         setGpsData({
@@ -154,11 +229,11 @@ export default function DriverTripPage() {
     return () => {
       stopTracking()
     }
-  }, [trip])
+  }, [trip?.id, trip?.route_id])
 
   // Compute Next Stop and Remaining Distance
   const tripMetrics = () => {
-    if (!trip || !gpsData) return { nextStop: null, remainingKm: 0 }
+    if (!trip || !gpsData) return { nextStop: null, remainingKm: 0, reachedTerminus: false }
     const rStops = routeStops
       .filter((rs) => rs.route_id === trip.route_id)
       .map((rs) => ({
@@ -172,10 +247,11 @@ export default function DriverTripPage() {
       direction: trip.direction || 0,
       routeGeometry: trip.route?.geometry,
       status: currentStatus,
+      trackerState,
     })
   }
 
-  const { nextStop, remainingKm } = tripMetrics()
+  const { nextStop, remainingKm, reachedTerminus } = tripMetrics()
 
   const recordEvent = async ({ eventType, reason = null, minutes = null, note = null, crowd = null }) => {
     if (!trip) return
@@ -193,7 +269,7 @@ export default function DriverTripPage() {
       })
 
       if (rpcErr) {
-        // Fallback if migration 001 has not been applied yet
+        // Fallback if migration 001/006 has not been applied yet
         const updates = {}
         if (eventType === 'delayed') {
           updates.status = 'delayed'
@@ -202,11 +278,17 @@ export default function DriverTripPage() {
         } else if (eventType === 'breakdown') {
           updates.status = 'breakdown'
           updates.breakdown_note = note || null
+        } else if (eventType === 'diversion') {
+          updates.status = 'diversion'
+          updates.diversion_note = note || null
         } else if (eventType === 'resumed') {
           updates.status = 'active'
           updates.delay_reason = null
           updates.delay_minutes = null
           updates.breakdown_note = null
+          updates.diversion_note = null
+          updates.is_off_route = false
+          updates.off_route_since = null
         } else if (eventType === 'crowd' && crowd) {
           updates.crowd_level = crowd
           updates.driver_crowd_level = crowd
@@ -215,7 +297,9 @@ export default function DriverTripPage() {
 
         const { error: updErr } = await supabase.from('trips').update(updates).eq('id', trip.id)
         if (updErr && updErr.message?.includes('column')) {
-          const minimal = eventType === 'crowd' ? { crowd_level: crowd } : { status: eventType === 'resumed' ? 'active' : eventType }
+          const minimal = eventType === 'crowd'
+            ? { crowd_level: crowd }
+            : { status: eventType === 'resumed' ? 'active' : (eventType === 'diversion' ? 'delayed' : eventType) }
           await supabase.from('trips').update(minimal).eq('id', trip.id)
         }
 
@@ -250,6 +334,12 @@ export default function DriverTripPage() {
       return
     }
 
+    if (newStatus === 'diversion') {
+      setDiversionNote('')
+      setEventModal({ open: true, type: 'diversion' })
+      return
+    }
+
     if (newStatus === 'breakdown') {
       setBreakdownNote('')
       setEventModal({ open: true, type: 'breakdown' })
@@ -268,6 +358,13 @@ export default function DriverTripPage() {
         minutes: delayMinutes,
       })
       toast.info(t('driver.delay_recorded', 'Delay recorded and commuters notified'))
+    } else if (eventModal.type === 'diversion') {
+      setCurrentStatus('diversion')
+      await recordEvent({
+        eventType: 'diversion',
+        note: diversionNote.trim() || 'Temporary route diversion',
+      })
+      toast.info(t('driver.diversion_recorded', 'Diversion recorded and commuters notified'))
     } else {
       setCurrentStatus('breakdown')
       await recordEvent({
@@ -278,6 +375,31 @@ export default function DriverTripPage() {
     }
     setEventSaving(false)
     setEventModal({ open: false, type: 'delayed' })
+  }
+
+  const handleSwitchDirection = async () => {
+    if (!trip?.id) return
+    const nextDir = (trip.direction || 0) === 0 ? 1 : 0
+    try {
+      const { error: rpcErr } = await supabase.rpc('driver_switch_direction', {
+        p_trip: trip.id,
+        p_direction: nextDir,
+      })
+      if (rpcErr) {
+        await supabase.from('trips').update({ direction: nextDir }).eq('id', trip.id)
+      }
+      tripDirectionRef.current = nextDir
+      trackerStateRef.current = null
+      setTrackerState(null)
+      setTrip((prev) => (prev ? { ...prev, direction: nextDir } : prev))
+      toast.success(
+        nextDir === 1
+          ? t('driver.switched_return', 'Switched to Return direction')
+          : t('driver.switched_forward', 'Switched to Forward direction')
+      )
+    } catch (_) {
+      toast.error(t('toast.network_error', 'Could not switch direction'))
+    }
   }
 
   const handleCrowdChange = async (newCrowd) => {
@@ -291,10 +413,15 @@ export default function DriverTripPage() {
     if (!trip) return
     setIsEnding(true)
     stopTracking()
+    if (trackerStateRef.current?.routeState === 'OFF_ROUTE') {
+      await recordOffRouteTransition('end', trackerStateRef.current.maxOffRouteMeters)
+    }
     const payload = {
       status: 'ended',
       ended_at: new Date().toISOString(),
       distance_km: distanceKmRef.current,
+      is_off_route: false,
+      off_route_since: null,
     }
     try {
       const { error } = await supabase
@@ -302,7 +429,7 @@ export default function DriverTripPage() {
         .update(payload)
         .eq('id', trip.id)
 
-      if (error && error.message?.includes('distance_km')) {
+      if (error && (error.message?.includes('distance_km') || error.message?.includes('is_off_route'))) {
         await supabase
           .from('trips')
           .update({ status: 'ended', ended_at: payload.ended_at })
@@ -332,7 +459,7 @@ export default function DriverTripPage() {
 
   if (!trip) return null
 
-  const isInterrupted = currentStatus === 'delayed' || currentStatus === 'breakdown'
+  const isInterrupted = currentStatus === 'delayed' || currentStatus === 'breakdown' || currentStatus === 'diversion'
 
   return (
     <div className="flex-1 flex flex-col justify-between space-y-4">
@@ -344,6 +471,32 @@ export default function DriverTripPage() {
         </div>
       )}
 
+      {/* Reached Terminus Turnaround Banner */}
+      {reachedTerminus && (
+        <div className="p-3.5 bg-sky-50 dark:bg-surface-2 border border-cobalt-500/40 rounded-card flex items-center justify-between gap-3 shadow-soft">
+          <div className="min-w-0">
+            <span className="text-xs font-extrabold text-brand block">
+              {t('live.reached_terminus', 'Reached terminus')}
+            </span>
+            <span className="text-[11px] text-muted block">
+              {trip.route?.two_way
+                ? t('driver.turnaround_prompt', 'Switch to return direction for the return trip, or end trip.')
+                : t('driver.end_when_ready', 'End trip when passengers have alighted.')}
+            </span>
+          </div>
+          {trip.route?.two_way && (
+            <button
+              type="button"
+              onClick={handleSwitchDirection}
+              className="px-3 py-2 rounded-pill bg-cobalt-500 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0 cursor-pointer hover:opacity-90"
+            >
+              <RotateCw className="w-3.5 h-3.5" />
+              <span>{t('driver.switch_direction', 'Switch direction')}</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Top Header Card */}
       <div className="p-4 bg-surface rounded-card border border-line shadow-soft flex items-center justify-between">
         <div className="flex items-center gap-3 min-w-0">
@@ -352,13 +505,18 @@ export default function DriverTripPage() {
             <h2 className="text-base font-extrabold text-text font-heading leading-tight truncate">
               {localName(trip.route, i18n.language)}
             </h2>
-            <div className="flex items-center gap-2 mt-1">
+            <div className="flex items-center gap-2 mt-1 flex-wrap">
               <span className="text-xs font-mono font-bold text-muted">
                 {trip.bus?.reg_no || '---'}
               </span>
               <span className="text-[10px] px-2 py-0.5 rounded-pill bg-surface-2 text-brand font-bold uppercase tracking-wider">
                 {trip.direction === 0 ? t('driver.forward', 'Forward') : t('driver.return', 'Return')}
               </span>
+              {trackerState?.routeState === 'OFF_ROUTE' && (
+                <span className="text-[10px] px-2 py-0.5 rounded-pill bg-amber-100 text-[#7A4D00] dark:bg-amber-950/60 dark:text-amber-300 font-bold">
+                  {t('live.off_route', 'Off route')}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -379,7 +537,9 @@ export default function DriverTripPage() {
             {t('live.next_stop', 'Next Stop')}
           </span>
           <p className="text-base font-extrabold text-text font-heading truncate my-1">
-            {localName(nextStop?.stop, i18n.language) || t('driver.en_route', 'En route')}
+            {reachedTerminus
+              ? t('live.reached_terminus', 'Reached terminus')
+              : localName(nextStop?.stop, i18n.language) || t('driver.en_route', 'En route')}
           </p>
           <span className="text-xs font-bold text-brand">
             {Number.isFinite(remainingKm) ? remainingKm : 0} km • {distanceKm} km {t('driver.covered', 'covered')}
@@ -405,7 +565,7 @@ export default function DriverTripPage() {
         <span className="text-[11px] font-bold uppercase tracking-wider text-muted block">
           {t('driver.update_status', 'Update Transit Status')}
         </span>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <button
             type="button"
             onClick={() => handleStatusButtonClick('active')}
@@ -431,6 +591,20 @@ export default function DriverTripPage() {
           >
             <AlertTriangle className="w-5 h-5" />
             <span>{t('live.delayed', 'Delayed')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleStatusButtonClick('diversion')}
+            className={`min-h-[64px] rounded-input font-extrabold text-sm border flex flex-col items-center justify-center gap-1 active:scale-98 transition cursor-pointer ${
+              currentStatus === 'diversion'
+                ? 'bg-amber-500 text-navy-900 border-amber-500 shadow-soft on-amber font-bold'
+                : 'bg-surface text-text border-line hover:border-amber-500'
+            }`}
+            style={currentStatus === 'diversion' ? { color: 'var(--on-amber)' } : {}}
+          >
+            <GitBranch className="w-5 h-5" />
+            <span>{t('live.diversion', 'Diversion')}</span>
           </button>
 
           <button
@@ -520,7 +694,9 @@ export default function DriverTripPage() {
               <h3 className="text-base font-extrabold text-text font-heading">
                 {eventModal.type === 'delayed'
                   ? t('driver.mark_delayed', 'Report Delay')
-                  : t('driver.mark_breakdown', 'Report Breakdown')}
+                  : eventModal.type === 'diversion'
+                    ? t('driver.mark_diversion', 'Report Diversion')
+                    : t('driver.mark_breakdown', 'Report Breakdown')}
               </h3>
               <button
                 type="button"
@@ -593,6 +769,35 @@ export default function DriverTripPage() {
                   />
                 </div>
               </>
+            ) : eventModal.type === 'diversion' ? (
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-text">
+                  {t('driver.diversion_note_label', 'Diversion details')}
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {['Road construction', 'Festival procession', 'Waterlogging', 'Police traffic diversion'].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setDiversionNote(preset)}
+                      className={`px-2.5 py-1 rounded-pill text-[11px] font-bold border transition cursor-pointer ${
+                        diversionNote === preset
+                          ? 'bg-amber-500 text-navy-900 border-amber-500'
+                          : 'bg-surface-2 text-text border-line hover:border-amber-500'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  rows={2}
+                  value={diversionNote}
+                  onChange={(e) => setDiversionNote(e.target.value)}
+                  placeholder={t('driver.diversion_note_placeholder', 'e.g. Detour via Shirur Park due to road work')}
+                  className="w-full p-3 bg-surface-2 border border-line rounded-input text-xs text-text focus:outline-none focus:border-amber-500"
+                />
+              </div>
             ) : (
               <div className="space-y-2">
                 <label className="block text-xs font-bold text-text">
@@ -636,7 +841,7 @@ export default function DriverTripPage() {
                 type="submit"
                 disabled={eventSaving}
                 className={`flex-1 py-2.5 font-bold text-xs rounded-pill transition cursor-pointer ${
-                  eventModal.type === 'delayed'
+                  eventModal.type === 'delayed' || eventModal.type === 'diversion'
                     ? 'bg-amber-500 text-navy-900'
                     : 'bg-danger text-white'
                 }`}

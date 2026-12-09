@@ -402,6 +402,69 @@ export function splitPolylineAtPoint(geometry, point, direction = 0) {
 }
 
 /**
+ * Splits a route polyline ([lat, lng][]) at a monotonic distance `targetKm` along travel `direction`.
+ * Used so off-route buses keep their last on-route split without jumping to another segment.
+ */
+export function splitPolylineAtKm(geometry, targetKm = 0, direction = 0) {
+  const coords = normalizePolylineCoords(geometry)
+  if (coords.length < 2) {
+    return {
+      coveredPath: [],
+      remainingPath: coords,
+      splitPoint: coords[0] || null,
+      totalKm: 0,
+    }
+  }
+
+  const directed = direction === 1 ? [...coords].reverse() : coords
+  const cum = [0]
+  let totalKm = 0
+  for (let i = 0; i < directed.length - 1; i++) {
+    totalKm += haversine(directed[i][0], directed[i][1], directed[i + 1][0], directed[i + 1][1])
+    cum.push(totalKm)
+  }
+
+  const clampedKm = Math.max(0, Math.min(totalKm, Number(targetKm) || 0))
+  if (clampedKm <= 0) {
+    return {
+      coveredPath: [],
+      remainingPath: directed,
+      splitPoint: directed[0],
+      totalKm,
+    }
+  }
+  if (clampedKm >= totalKm) {
+    return {
+      coveredPath: directed,
+      remainingPath: [],
+      splitPoint: directed[directed.length - 1],
+      totalKm,
+    }
+  }
+
+  let segIdx = 0
+  while (segIdx < directed.length - 2 && cum[segIdx + 1] < clampedKm) {
+    segIdx++
+  }
+
+  const segLen = cum[segIdx + 1] - cum[segIdx]
+  const t = segLen > 0 ? Math.max(0, Math.min(1, (clampedKm - cum[segIdx]) / segLen)) : 0
+  const p1 = directed[segIdx]
+  const p2 = directed[segIdx + 1]
+  const splitPoint = [
+    p1[0] + (p2[0] - p1[0]) * t,
+    p1[1] + (p2[1] - p1[1]) * t,
+  ]
+
+  return {
+    coveredPath: [...directed.slice(0, segIdx + 1), splitPoint],
+    remainingPath: [splitPoint, ...directed.slice(segIdx + 1)],
+    splitPoint,
+    totalKm,
+  }
+}
+
+/**
  * Computes walking time at 4.8 km/h (80 m/min), rounded up.
  * Returns { distanceMeters, walkMinutes, isUnder100m, isApproximate }.
  */

@@ -1,6 +1,45 @@
 import { create } from 'zustand'
 import { supabase } from '@/lib/supabase'
 import { resolveCrowdLevel, normalizeCrowdLevel } from '@/lib/crowd'
+import { advanceTripTrackerState } from '@/lib/tripTracker'
+import { getRoutePathSync } from '@/lib/roadRouting'
+import { useDataStore } from '@/store/dataStore'
+
+function updateTripTracker(prevTrackerMap, trip, pos, now = Date.now()) {
+  if (!trip?.id || pos?.lat == null || pos?.lng == null) {
+    return prevTrackerMap[trip?.id] || null
+  }
+  const { routes, routeStops, stops } = useDataStore.getState()
+  const routeObj = routes.find((r) => r.id === trip.route_id) || trip.route || null
+  const rStops = routeStops
+    .filter((rs) => rs.route_id === trip.route_id)
+    .map((rs) => ({
+      ...rs,
+      stop: stops.find((s) => s.id === rs.stop_id) || { id: rs.stop_id },
+    }))
+    .filter((rs) => rs.stop?.lat != null && rs.stop?.lng != null)
+
+  if (rStops.length === 0) {
+    return prevTrackerMap[trip.id] || null
+  }
+
+  const pathSync = getRoutePathSync(routeObj, rStops)
+  return advanceTripTrackerState(
+    prevTrackerMap[trip.id] || null,
+    {
+      tripId: trip.id,
+      lat: pos.lat,
+      lng: pos.lng,
+      updatedAt: pos.updated_at,
+      direction: trip.direction || 0,
+    },
+    {
+      routeGeometry: pathSync.polyline,
+      routeStops: rStops,
+      nowMs: now,
+    }
+  )
+}
 
 function computeEffectiveTripCrowd(trip, reportsByTrip, now = Date.now()) {
   const reports = reportsByTrip[trip.id] || []
@@ -19,7 +58,8 @@ function computeEffectiveTripCrowd(trip, reportsByTrip, now = Date.now()) {
 }
 
 export const useLiveStore = create((set, get) => ({
-  trips: [], // Active trips with joined bus_positions, route, and effective crowd
+  trips: [], // Active trips with joined bus_positions, route, trackerState, and effective crowd
+  trackerByTrip: {}, // Map of trip_id -> stateful windowed tracker state
   speedsByTrip: {}, // Map of trip_id -> array of recent real speeds (> 1 km/h)
   positionsByTrip: {}, // Map of trip_id -> array of last 5 position updates { lat, lng, speed_kmh, updated_at }
   crowdReportsByTrip: {}, // Map of trip_id -> recent passenger crowd_reports
@@ -57,12 +97,15 @@ export const useLiveStore = create((set, get) => ({
         delay_reason,
         delay_minutes,
         breakdown_note,
+        diversion_note,
+        is_off_route,
+        off_route_since,
         started_at,
         route_id,
         bus_id,
         driver_id,
         bus:buses(id, reg_no),
-        route:routes(id, code, name_en, name_kn, color, geometry),
+        route:routes(id, code, name_en, name_kn, color, geometry, two_way),
         position:bus_positions(lat, lng, speed_kmh, heading, updated_at)
       `
 
@@ -134,6 +177,7 @@ export const useLiveStore = create((set, get) => ({
 
       const speeds = { ...get().speedsByTrip }
       const positions = { ...get().positionsByTrip }
+      const trackers = { ...get().trackerByTrip }
 
       const enrichedTrips = validTrips.map((t) => {
         const pos = t.position
@@ -156,11 +200,16 @@ export const useLiveStore = create((set, get) => ({
               },
             ]
           }
+          const nextTracker = updateTripTracker(trackers, t, pos, now)
+          if (nextTracker) trackers[t.id] = nextTracker
         }
 
         const crowdInfo = computeEffectiveTripCrowd(t, reportsByTrip, now)
+        const trackerState = trackers[t.id] || null
         return {
           ...t,
+          trackerState,
+          is_off_route: Boolean(t.is_off_route || trackerState?.routeState === 'OFF_ROUTE'),
           effective_crowd: crowdInfo.level,
           crowd_source: crowdInfo.source,
           crowd_report_count: crowdInfo.recentReportCount,
@@ -169,6 +218,7 @@ export const useLiveStore = create((set, get) => ({
 
       set({
         trips: enrichedTrips,
+        trackerByTrip: trackers,
         speedsByTrip: speeds,
         positionsByTrip: positions,
         crowdReportsByTrip: reportsByTrip,
@@ -238,9 +288,20 @@ export const useLiveStore = create((set, get) => ({
               }
 
               const updatedTrips = [...state.trips]
+              const nowMs = Date.now()
+              const nextTracker = updateTripTracker(state.trackerByTrip, updatedTrips[tripIndex], newPos, nowMs)
+              const updatedTrackers = nextTracker
+                ? { ...state.trackerByTrip, [newPos.trip_id]: nextTracker }
+                : state.trackerByTrip
+
               updatedTrips[tripIndex] = {
                 ...updatedTrips[tripIndex],
                 position: newPos,
+                trackerState: nextTracker || updatedTrips[tripIndex].trackerState,
+                is_off_route: Boolean(
+                  updatedTrips[tripIndex].is_off_route ||
+                  nextTracker?.routeState === 'OFF_ROUTE'
+                ),
               }
 
               const currentSpeeds = state.speedsByTrip[newPos.trip_id] || []
@@ -268,6 +329,7 @@ export const useLiveStore = create((set, get) => ({
 
               return {
                 trips: updatedTrips,
+                trackerByTrip: updatedTrackers,
                 speedsByTrip: updatedSpeeds,
                 positionsByTrip: updatedPositions,
                 isReconnecting: false,
@@ -297,15 +359,29 @@ export const useLiveStore = create((set, get) => ({
               }
 
               const updatedTrips = [...state.trips]
+              const existingTrip = updatedTrips[tripIndex]
+              const directionChanged =
+                newTrip.direction != null && newTrip.direction !== existingTrip.direction
+
               const merged = {
-                ...updatedTrips[tripIndex],
+                ...existingTrip,
+                direction: newTrip.direction ?? existingTrip.direction,
                 status: newTrip.status,
                 crowd_level: newTrip.crowd_level,
-                driver_crowd_level: newTrip.driver_crowd_level ?? updatedTrips[tripIndex].driver_crowd_level,
-                driver_crowd_updated_at: newTrip.driver_crowd_updated_at ?? updatedTrips[tripIndex].driver_crowd_updated_at,
+                driver_crowd_level: newTrip.driver_crowd_level ?? existingTrip.driver_crowd_level,
+                driver_crowd_updated_at: newTrip.driver_crowd_updated_at ?? existingTrip.driver_crowd_updated_at,
                 delay_reason: newTrip.delay_reason,
                 delay_minutes: newTrip.delay_minutes,
                 breakdown_note: newTrip.breakdown_note,
+                diversion_note: newTrip.diversion_note,
+                is_off_route: newTrip.is_off_route ?? existingTrip.is_off_route,
+                off_route_since: newTrip.off_route_since ?? existingTrip.off_route_since,
+              }
+              const nextTrackers = { ...state.trackerByTrip }
+              if (directionChanged && merged.position) {
+                const resetTracker = updateTripTracker(nextTrackers, merged, merged.position, Date.now())
+                if (resetTracker) nextTrackers[merged.id] = resetTracker
+                merged.trackerState = resetTracker
               }
               const crowdInfo = computeEffectiveTripCrowd(merged, state.crowdReportsByTrip, Date.now())
               updatedTrips[tripIndex] = {
@@ -314,7 +390,7 @@ export const useLiveStore = create((set, get) => ({
                 crowd_source: crowdInfo.source,
                 crowd_report_count: crowdInfo.recentReportCount,
               }
-              return { trips: updatedTrips }
+              return { trips: updatedTrips, trackerByTrip: nextTrackers }
             })
           }
         }
@@ -376,6 +452,7 @@ export const useLiveStore = create((set, get) => ({
     clearInterval(get().staleTimer)
     set({
       trips: [],
+      trackerByTrip: {},
       speedsByTrip: {},
       positionsByTrip: {},
       crowdReportsByTrip: {},

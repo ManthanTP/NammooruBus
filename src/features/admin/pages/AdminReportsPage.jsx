@@ -284,6 +284,7 @@ export default function AdminReportsPage() {
     if (tripFilter === 'all') return tripReports
     if (tripFilter === 'delayed') return tripReports.filter((tr) => tr.delayCount > 0 || tr.status === 'delayed')
     if (tripFilter === 'breakdown') return tripReports.filter((tr) => tr.breakdownCount > 0 || tr.status === 'breakdown')
+    if (tripFilter === 'off_route') return tripReports.filter((tr) => tr.offRouteCount > 0 || tr.diversionCount > 0 || tr.status === 'diversion' || tr.is_off_route)
     if (['empty', 'moderate', 'full'].includes(tripFilter)) {
       return tripReports.filter((tr) => tr.peakCrowd === tripFilter || tr.crowd_level === tripFilter)
     }
@@ -383,6 +384,7 @@ export default function AdminReportsPage() {
               { key: 'all', label: 'All Trips' },
               { key: 'delayed', label: 'Has Delays' },
               { key: 'breakdown', label: 'Has Breakdowns' },
+              { key: 'off_route', label: 'Off-Route / Diversions' },
               { key: 'empty', label: 'Crowd: Seats Free' },
               { key: 'moderate', label: 'Crowd: Filling Up' },
               { key: 'full', label: 'Crowd: Packed' },
@@ -411,6 +413,7 @@ export default function AdminReportsPage() {
                   <th className="p-3">Time &amp; Distance</th>
                   <th className="p-3">Delays</th>
                   <th className="p-3">Breakdowns</th>
+                  <th className="p-3">Off-Route / Diversions</th>
                   <th className="p-3">Crowd</th>
                   <th className="p-3 text-right">Status</th>
                 </tr>
@@ -418,7 +421,7 @@ export default function AdminReportsPage() {
               <tbody className="divide-y divide-line">
                 {filteredTrips.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="p-6 text-center text-text-secondary">
+                    <td colSpan={8} className="p-6 text-center text-text-secondary">
                       No trips match the selected filter.
                     </td>
                   </tr>
@@ -471,6 +474,24 @@ export default function AdminReportsPage() {
                             <span className="text-[10px] text-text-secondary block">
                               {tr.breakdownEvents.map((b) => b.note).join('; ')}
                             </span>
+                          </div>
+                        ) : (
+                          <span className="text-text-secondary">0</span>
+                        )}
+                      </td>
+                      <td className="p-3">
+                        {(tr.offRouteCount > 0 || tr.diversionCount > 0) ? (
+                          <div className="space-y-0.5">
+                            {tr.offRouteCount > 0 && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-[#7A4D00] dark:bg-amber-950/60 dark:text-amber-300 inline-block mr-1">
+                                {tr.offRouteCount} off-route{tr.maxOffRouteMeters ? ` (${tr.maxOffRouteMeters}m)` : ''}
+                              </span>
+                            )}
+                            {tr.diversionCount > 0 && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-cobalt-500 inline-block">
+                                {tr.diversionCount} diversion
+                              </span>
+                            )}
                           </div>
                         ) : (
                           <span className="text-text-secondary">0</span>

@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { motion, LayoutGroup } from 'framer-motion'
-import { ArrowLeft, Clock, Calendar, MapPin } from 'lucide-react'
+import { ArrowLeft, Clock, Calendar, Check } from 'lucide-react'
 import { useDataStore } from '@/store/dataStore'
 import { useMapStore } from '@/store/mapStore'
 import { useLiveStore } from '@/store/liveStore'
@@ -22,7 +22,7 @@ export default function RouteDetailPage() {
   const navigate = useNavigate()
   const { routes, routeStops, stops, schedules, loading: storeLoading, initData } = useDataStore()
   const { setRoute, setMarkers, fitBounds, clearMap } = useMapStore()
-  const { trips, selectedTripId, setSelectedTripId } = useLiveStore()
+  const { trips, trackerByTrip, selectedTripId, setSelectedTripId } = useLiveStore()
   const { profile } = useAuthStore()
   const isAdmin = profile?.role === 'admin'
 
@@ -30,6 +30,25 @@ export default function RouteDetailPage() {
     () => trips.filter((tr) => tr.route_id === id && tr.position?.lat != null && tr.position?.lng != null),
     [trips, id]
   )
+
+  const activeLiveTrip = useMemo(() => {
+    if (selectedTripId) {
+      const m = routeLiveTrips.find((tr) => tr.id === selectedTripId)
+      if (m) return m
+    }
+    return routeLiveTrips[0] || null
+  }, [routeLiveTrips, selectedTripId])
+
+  const liveStopStatusMap = useMemo(() => {
+    const map = {}
+    const trState = activeLiveTrip?.trackerState || trackerByTrip?.[activeLiveTrip?.id]
+    if (trState?.stopStatuses) {
+      for (const s of trState.stopStatuses) {
+        if (s.stopId) map[s.stopId] = s.status
+      }
+    }
+    return map
+  }, [activeLiveTrip, trackerByTrip])
 
   const [dayType, setDayType] = useState('weekday') // 'weekday' | 'weekend'
 
@@ -231,12 +250,28 @@ export default function RouteDetailPage() {
           {orderedStops.map((item, idx) => {
             const isFirst = idx === 0
             const isLast = idx === orderedStops.length - 1
+            const liveStatus = liveStopStatusMap[item.stop.id] || null
+            const isPassed = liveStatus === 'PASSED'
+            const isNext = liveStatus === 'NEXT'
 
             return (
-              <div key={item.id} className="relative flex items-start gap-3">
+              <div
+                key={item.id}
+                className={`relative flex items-start gap-3 transition ${
+                  isPassed ? 'opacity-55' : ''
+                } ${isNext ? 'bg-cobalt-50/60 dark:bg-cobalt-950/30 -mx-2 px-2 py-1.5 rounded-[12px] border border-cobalt-500/30' : ''}`}
+              >
                 {/* Timeline node */}
                 <div className="absolute -left-6 top-0.5 flex items-center justify-center">
-                  {isFirst ? (
+                  {isPassed ? (
+                    <div className="w-5 h-5 rounded-full bg-success/20 text-success border border-success/40 flex items-center justify-center shadow-xs">
+                      <Check className="w-3 h-3 stroke-[3]" />
+                    </div>
+                  ) : isNext ? (
+                    <div className="w-5 h-5 rounded-full bg-amber-500 text-navy-900 border-2 border-navy-900 flex items-center justify-center text-[10px] font-extrabold shadow-xs">
+                      •
+                    </div>
+                  ) : isFirst ? (
                     <div className="w-5 h-5 rounded-full bg-cobalt-500 text-white flex items-center justify-center text-[10px] font-bold shadow-xs">
                       A
                     </div>
@@ -250,13 +285,22 @@ export default function RouteDetailPage() {
                 </div>
 
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between">
-                    <span
-                      onClick={() => navigate(`/stops/${item.stop.id}`)}
-                      className="text-xs font-bold text-ink-950 hover:text-cobalt-500 cursor-pointer truncate font-heading"
-                    >
-                      {localName(item.stop, i18n.language)}
-                    </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        onClick={() => navigate(`/stops/${item.stop.id}`)}
+                        className={`text-xs font-bold cursor-pointer truncate font-heading ${
+                          isPassed ? 'line-through text-muted' : isNext ? 'text-brand font-extrabold' : 'text-ink-950 hover:text-cobalt-500'
+                        }`}
+                      >
+                        {localName(item.stop, i18n.language)}
+                      </span>
+                      {isNext && (
+                        <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.2 rounded-full bg-amber-500 text-navy-900 shrink-0">
+                          {t('live.next_short', 'Next')}
+                        </span>
+                      )}
+                    </div>
                     <span className="text-[11px] text-muted font-mono shrink-0 ml-2">
                       +{item.cumulativeMin}m
                     </span>

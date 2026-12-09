@@ -90,6 +90,32 @@ export function buildTripReport(trip, events = [], crowdReports = [], fallbackDi
       note: e.note || 'Service resumed',
     }))
 
+  const diversionEvents = tripEvents
+    .filter((e) => e.event_type === 'diversion')
+    .map((e) => ({
+      id: e.id,
+      created_at: e.created_at,
+      note: e.note || 'Route diversion',
+    }))
+
+  if (diversionEvents.length === 0 && (trip.status === 'diversion' || trip.diversion_note)) {
+    diversionEvents.push({
+      id: `${trip.id}-diversion`,
+      created_at: trip.started_at,
+      note: trip.diversion_note || 'Route diversion',
+    })
+  }
+
+  const offRouteEvents = tripEvents
+    .filter((e) => e.event_type === 'off_route')
+    .map((e) => ({
+      id: e.id,
+      started_at: e.created_at,
+      ended_at: e.ended_at || null,
+      max_distance_m: e.max_distance_m != null ? Number(e.max_distance_m) : null,
+      note: e.note || 'Deviated from saved route',
+    }))
+
   const crowdTimeline = []
   tripEvents
     .filter((e) => e.event_type === 'crowd' && normalizeCrowdLevel(e.crowd_level))
@@ -141,6 +167,14 @@ export function buildTripReport(trip, events = [], crowdReports = [], fallbackDi
     breakdownEvents,
     breakdownCount: breakdownEvents.length,
     resumedEvents,
+    diversionEvents,
+    diversionCount: diversionEvents.length,
+    offRouteEvents,
+    offRouteCount: offRouteEvents.length,
+    maxOffRouteMeters: offRouteEvents.reduce(
+      (max, ev) => (Number.isFinite(ev.max_distance_m) && ev.max_distance_m > max ? ev.max_distance_m : max),
+      0
+    ),
     crowdTimeline,
     peakCrowd,
     passengerCrowdReportCount: reports.length,
@@ -152,6 +186,7 @@ export function buildTripReportsSummary(reports = []) {
   let totalDistanceKm = 0
   let delayedTripsCount = 0
   let breakdownTripsCount = 0
+  let offRouteTripsCount = 0
   let totalPassengerCrowdReports = 0
 
   for (const r of reports) {
@@ -159,6 +194,7 @@ export function buildTripReportsSummary(reports = []) {
     totalDistanceKm += r.distanceKm || 0
     if (r.delayCount > 0 || r.status === 'delayed') delayedTripsCount++
     if (r.breakdownCount > 0 || r.status === 'breakdown') breakdownTripsCount++
+    if (r.offRouteCount > 0 || r.is_off_route) offRouteTripsCount++
     totalPassengerCrowdReports += r.passengerCrowdReportCount || 0
   }
 
@@ -169,6 +205,7 @@ export function buildTripReportsSummary(reports = []) {
     totalDistanceKm: Math.round(totalDistanceKm * 10) / 10,
     delayedCount: delayedTripsCount,
     breakdownCount: breakdownTripsCount,
+    offRouteCount: offRouteTripsCount,
     totalPassengerCrowdReports,
   }
 }
@@ -176,13 +213,18 @@ export function buildTripReportsSummary(reports = []) {
 function formatEventDetails(events = [], type) {
   return events
     .map((e) => {
-      const ts = e.created_at ? new Date(e.created_at).toISOString() : ''
+      const ts = (e.created_at || e.started_at) ? new Date(e.created_at || e.started_at).toISOString() : ''
       if (type === 'delay') {
         const mins = e.delay_minutes != null ? `${e.delay_minutes}m ` : ''
         return `${ts} (${mins}${e.reason})`
       }
-      if (type === 'breakdown') {
+      if (type === 'breakdown' || type === 'diversion') {
         return `${ts} (${e.note})`
+      }
+      if (type === 'off_route') {
+        const end = e.ended_at ? new Date(e.ended_at).toISOString() : 'ongoing'
+        const maxM = e.max_distance_m != null ? `, max ${e.max_distance_m}m` : ''
+        return `${ts} -> ${end}${maxM}`
       }
       return `${e.timestamp || ''} [${e.source}] ${e.level}`
     })
@@ -205,6 +247,10 @@ export function buildDriverTripsCsv(reports = []) {
     'Delay Details',
     'Breakdown Events',
     'Breakdown Details',
+    'Diversion Events',
+    'Diversion Details',
+    'Off-Route Events',
+    'Off-Route Details',
     'Peak Crowd',
     'Passenger Crowd Reports',
     'Crowd Timeline',
@@ -225,6 +271,10 @@ export function buildDriverTripsCsv(reports = []) {
     formatEventDetails(r.delayEvents, 'delay'),
     r.breakdownCount ?? 0,
     formatEventDetails(r.breakdownEvents, 'breakdown'),
+    r.diversionCount ?? 0,
+    formatEventDetails(r.diversionEvents, 'diversion'),
+    r.offRouteCount ?? 0,
+    formatEventDetails(r.offRouteEvents, 'off_route'),
     r.peakCrowd || 'unknown',
     r.passengerCrowdReportCount ?? 0,
     formatEventDetails(r.crowdTimeline, 'crowd'),
@@ -249,6 +299,9 @@ export function buildAdminTripsCsv(reports = []) {
     'Delay Details',
     'Breakdowns',
     'Breakdown Details',
+    'Diversions',
+    'Off-Route Events',
+    'Off-Route Details',
     'Peak Crowd',
     'Passenger Crowd Reports',
   ]
@@ -268,6 +321,9 @@ export function buildAdminTripsCsv(reports = []) {
     formatEventDetails(r.delayEvents, 'delay'),
     r.breakdownCount ?? 0,
     formatEventDetails(r.breakdownEvents, 'breakdown'),
+    r.diversionCount ?? 0,
+    r.offRouteCount ?? 0,
+    formatEventDetails(r.offRouteEvents, 'off_route'),
     r.peakCrowd || 'unknown',
     r.passengerCrowdReportCount ?? 0,
   ])

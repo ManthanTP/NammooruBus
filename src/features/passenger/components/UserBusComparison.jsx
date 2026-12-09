@@ -1,12 +1,12 @@
-import { CheckCircle2, AlertTriangle, ShieldAlert } from 'lucide-react'
+import { CheckCircle2, AlertTriangle, ShieldAlert, GitBranch } from 'lucide-react'
 import { localName } from '@/lib/formatters'
-import { useBoardingComparison } from '@/hooks/useBoardingComparison'
+import { useBoardingComparison, formatDistanceLabel } from '@/hooks/useBoardingComparison'
 import { useTranslation } from 'react-i18next'
 
 /**
  * UserBusComparison — leave-now comparison panel comparing walking distance/time
  * to the passenger's boarding stop ("Your stop") with bus ETA along the road path
- * to that exact same stop.
+ * (or off-route OSRM estimate when deviated) to that exact same stop.
  */
 export default function UserBusComparison({
   userPos,
@@ -36,16 +36,23 @@ export default function UserBusComparison({
   const {
     boardingStop,
     boardingStopEta,
+    aheadCatchableStop,
+    nearestRouteStop,
     walkInfo,
     distToStopStr,
     nextBusMinutes,
+    reachedTerminus,
+    isOffRoute,
   } = comparison
 
   const stopLabel = localName(boardingStop, i18n.language)
   const walkMinutes = walkInfo.walkMinutes
   const busEtaMin = boardingStopEta?.etaMinutes
-  const hasPassed = Boolean(boardingStopEta?.hasPassed || busEtaMin === null)
+  const hasPassed = Boolean(boardingStopEta?.hasPassed)
   const isBreakdown = selectedTrip?.status === 'breakdown'
+  const isDiversion = selectedTrip?.status === 'diversion'
+  const isApproxEta = Boolean(boardingStopEta?.isApproxEta || isOffRoute)
+  const isFarStop = walkMinutes > 25
 
   let verdictType = 'success'
   let verdictText = ''
@@ -55,13 +62,61 @@ export default function UserBusComparison({
     verdictType = 'breakdown'
     verdictText = t('live.breakdown_banner', {
       stop: stopLabel,
-      defaultValue: `Bus breakdown reported - updates delayed for ${stopLabel}`,
+      defaultValue: `Bus breakdown reported - check another bus for ${stopLabel}`,
+    })
+  } else if (reachedTerminus) {
+    verdictType = 'warning'
+    verdictText = t('live.reached_terminus', 'Reached terminus')
+    subVerdictText = t('live.next_bus_in', {
+      mins: nextBusMinutes,
+      defaultValue: `Next bus in ~${nextBusMinutes} min`,
     })
   } else if (hasPassed) {
     verdictType = 'warning'
-    verdictText = t('live.bus_passed_banner', {
+    verdictText = t('live.bus_passed_stop', {
       stop: stopLabel,
-      defaultValue: 'This bus has already passed your stop',
+      defaultValue: `This bus has already passed ${stopLabel}`,
+    })
+    if (aheadCatchableStop) {
+      subVerdictText = t('live.catch_at_stop', {
+        stop: localName(aheadCatchableStop.stop, i18n.language),
+        walk: aheadCatchableStop.walkMinutes,
+        eta: aheadCatchableStop.busEtaMinutes,
+        defaultValue: `Catch it at ${localName(aheadCatchableStop.stop, i18n.language)}: ${aheadCatchableStop.walkMinutes} min walk, bus in ${aheadCatchableStop.busEtaMinutes} min`,
+      })
+    } else {
+      subVerdictText = t('live.next_bus_in', {
+        mins: nextBusMinutes,
+        defaultValue: `Next bus in ~${nextBusMinutes} min`,
+      })
+    }
+  } else if (isFarStop) {
+    verdictType = 'warning'
+    verdictText = t('live.stop_far_title', 'This stop is far from you')
+    if (aheadCatchableStop) {
+      subVerdictText = t('live.catch_at_stop', {
+        stop: localName(aheadCatchableStop.stop, i18n.language),
+        walk: aheadCatchableStop.walkMinutes,
+        eta: aheadCatchableStop.busEtaMinutes,
+        defaultValue: `Catch it at ${localName(aheadCatchableStop.stop, i18n.language)}: ${aheadCatchableStop.walkMinutes} min walk, bus in ${aheadCatchableStop.busEtaMinutes} min`,
+      })
+    } else if (nearestRouteStop && nearestRouteStop.stop?.id !== boardingStop?.id) {
+      subVerdictText = t('live.nearest_stop_suggestion', {
+        stop: localName(nearestRouteStop.stop, i18n.language),
+        dist: formatDistanceLabel(nearestRouteStop.distanceMeters),
+        defaultValue: `Try ${localName(nearestRouteStop.stop, i18n.language)} (${formatDistanceLabel(nearestRouteStop.distanceMeters)} away)`,
+      })
+    } else {
+      subVerdictText = t('live.next_bus_in', {
+        mins: nextBusMinutes,
+        defaultValue: `Next bus in ~${nextBusMinutes} min`,
+      })
+    }
+  } else if (busEtaMin === null) {
+    verdictType = 'warning'
+    verdictText = t('live.bus_passed_stop', {
+      stop: stopLabel,
+      defaultValue: `This bus has already passed ${stopLabel}`,
     })
     subVerdictText = t('live.next_bus_in', {
       mins: nextBusMinutes,
@@ -74,6 +129,14 @@ export default function UserBusComparison({
       eta: busEtaMin,
       defaultValue: `You will miss this bus (${walkMinutes} min walk vs ${busEtaMin} min ETA)`,
     })
+    if (aheadCatchableStop) {
+      subVerdictText = t('live.catch_at_stop', {
+        stop: localName(aheadCatchableStop.stop, i18n.language),
+        walk: aheadCatchableStop.walkMinutes,
+        eta: aheadCatchableStop.busEtaMinutes,
+        defaultValue: `Catch it at ${localName(aheadCatchableStop.stop, i18n.language)}: ${aheadCatchableStop.walkMinutes} min walk, bus in ${aheadCatchableStop.busEtaMinutes} min`,
+      })
+    }
   } else if (busEtaMin - walkMinutes <= 1) {
     verdictType = 'warning'
     verdictText = t('live.hurry_banner', {
@@ -108,6 +171,10 @@ export default function UserBusComparison({
           <div className="w-7 h-7 rounded-full bg-danger flex items-center justify-center shrink-0" style={{ backgroundColor: '#C92A2A', color: '#FFFFFF' }}>
             <ShieldAlert className="w-4 h-4" style={{ color: '#FFFFFF' }} />
           </div>
+        ) : isDiversion || isOffRoute ? (
+          <div className="w-7 h-7 rounded-full bg-amber-500 on-amber flex items-center justify-center shrink-0">
+            <GitBranch className="w-4 h-4" style={{ color: 'var(--on-amber)' }} />
+          </div>
         ) : verdictType === 'warning' ? (
           <div className="w-7 h-7 rounded-full bg-amber-500 on-amber flex items-center justify-center shrink-0">
             <AlertTriangle className="w-4 h-4" style={{ color: 'var(--on-amber)' }} />
@@ -122,7 +189,7 @@ export default function UserBusComparison({
             {verdictText}
           </h4>
           {subVerdictText && (
-            <span className="text-[11px] font-bold block mt-0.5" style={{ color: 'var(--amber)' }}>
+            <span className="text-[11px] font-bold block mt-0.5 leading-snug" style={{ color: 'var(--amber)' }}>
               {subVerdictText}
             </span>
           )}
@@ -171,12 +238,19 @@ export default function UserBusComparison({
           <span className="font-heading font-extrabold text-sm sm:text-base tabular-nums block leading-tight mt-0.5" style={{ color: 'var(--amber)' }}>
             {isBreakdown
               ? t('live.delayed_short', 'Delayed')
-              : hasPassed
-                ? t('live.passed_short', 'Passed')
-                : busEtaMin != null
-                  ? `${busEtaMin} ${t('live.min_short', 'min')}`
-                  : '--'}
+              : reachedTerminus
+                ? '--'
+                : hasPassed
+                  ? t('live.passed_short', 'Passed')
+                  : busEtaMin != null
+                    ? `${busEtaMin} ${t('live.min_short', 'min')}`
+                    : '--'}
           </span>
+          {!isBreakdown && !hasPassed && !reachedTerminus && isApproxEta && busEtaMin != null && (
+            <span className="text-[9px] font-semibold uppercase tracking-wide block leading-none mt-0.5" style={{ color: 'rgba(255, 255, 255, 0.78)' }}>
+              {t('live.approx_short', 'approx')}
+            </span>
+          )}
         </div>
       </div>
     </div>

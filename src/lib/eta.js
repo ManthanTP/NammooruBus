@@ -10,7 +10,8 @@
  * - Never emits NaN, Infinity, "0 km/h", or null speed values.
  */
 
-import { haversine, normalizePolylineCoords, projectPointOnPolyline } from './geo'
+import { haversine, normalizePolylineCoords, projectPointOnPolyline, computeWalkTime } from './geo'
+import { buildDirectedRouteData } from './tripTracker'
 
 export const MIN_SPEED_KMH = 8
 export const MAX_SPEED_KMH = 30
@@ -184,6 +185,7 @@ export function calculateBusEta({
   positionHistory = [],
   routeGeometry = null,
   status = 'active',
+  trackerState = null,
 }) {
   const speedInfo = resolveBusSpeed({
     reportedSpeedKmh: busPosition?.speed_kmh,
@@ -199,6 +201,9 @@ export function calculateBusEta({
   if (!hasValidBusPos || routeStops.length === 0) {
     return {
       hasPassed: false,
+      reachedTerminus: false,
+      isOffRoute: trackerState?.routeState === 'OFF_ROUTE',
+      isApproxEta: trackerState?.routeState === 'OFF_ROUTE',
       nextStop: null,
       nextStopIndex: -1,
       remainingKm: 0,
@@ -212,15 +217,19 @@ export function calculateBusEta({
     }
   }
 
-  const directed = getDirectedStops(routeStops, direction).filter((rs) => {
-    const lat = Number(rs.stop?.lat ?? rs.lat)
-    const lng = Number(rs.stop?.lng ?? rs.lng)
-    return Number.isFinite(lat) && Number.isFinite(lng)
-  })
+  const {
+    directedStops: directed,
+    directedCoords,
+    totalKm,
+    stopDistancesKm: stopDistances,
+  } = buildDirectedRouteData(routeGeometry, routeStops, direction)
 
   if (directed.length === 0) {
     return {
       hasPassed: false,
+      reachedTerminus: false,
+      isOffRoute: trackerState?.routeState === 'OFF_ROUTE',
+      isApproxEta: trackerState?.routeState === 'OFF_ROUTE',
       nextStop: null,
       nextStopIndex: -1,
       remainingKm: 0,
@@ -234,72 +243,72 @@ export function calculateBusEta({
     }
   }
 
-  const stopPolyline = directed.map((s) => ({
-    lat: Number(s.stop?.lat ?? s.lat),
-    lng: Number(s.stop?.lng ?? s.lng),
-  }))
+  const totalRouteLengthKm = totalKm > 0 ? totalKm : 1
+  const isOffRoute = trackerState?.routeState === 'OFF_ROUTE'
+  const reachedTerminus = Boolean(trackerState?.reachedTerminus)
+  const passedSet = new Set(trackerState?.passedStopIds || [])
 
-  // Prefer saved OSRM route geometry if available for accurate route-path projection
-  const geomCoords = normalizePolylineCoords(routeGeometry)
-  const directedGeom =
-    geomCoords.length >= 2
-      ? (direction === 1 ? [...geomCoords].reverse() : geomCoords).map(([lat, lng]) => ({ lat, lng }))
-      : null
-
-  let busKmAlong = 0
-  let stopDistances = []
-  let totalRouteLengthKm = 1
-
-  if (directedGeom && directedGeom.length >= 2) {
-    const busProj = projectPointOnPolyline({ lat: busLat, lng: busLng }, directedGeom)
-    busKmAlong = Number.isFinite(busProj.kmAlongRoute) ? busProj.kmAlongRoute : 0
-
-    let geomTotal = 0
-    for (let i = 0; i < directedGeom.length - 1; i++) {
-      geomTotal += haversine(
-        directedGeom[i].lat,
-        directedGeom[i].lng,
-        directedGeom[i + 1].lat,
-        directedGeom[i + 1].lng
-      )
-    }
-    totalRouteLengthKm = geomTotal > 0 ? geomTotal : 1
-
-    let prevStopKm = 0
-    stopDistances = stopPolyline.map((pt, idx) => {
-      if (idx === 0) return 0
-      const p = projectPointOnPolyline(pt, directedGeom)
-      const km = Number.isFinite(p.kmAlongRoute) ? Math.max(prevStopKm, p.kmAlongRoute) : prevStopKm
-      prevStopKm = km
-      return km
-    })
-  } else {
-    const projection = projectPointOnPolyline({ lat: busLat, lng: busLng }, stopPolyline)
+  let busKmAlong = trackerState?.lastOnRouteKm
+  if (busKmAlong == null) {
+    const geomLine = directedCoords.map(([lat, lng]) => ({ lat, lng }))
+    const projection = projectPointOnPolyline({ lat: busLat, lng: busLng }, geomLine)
     busKmAlong = Number.isFinite(projection.kmAlongRoute) ? projection.kmAlongRoute : 0
-
-    let cumulativeDist = 0
-    stopDistances = [0]
-    for (let i = 0; i < stopPolyline.length - 1; i++) {
-      cumulativeDist += haversine(
-        stopPolyline[i].lat,
-        stopPolyline[i].lng,
-        stopPolyline[i + 1].lat,
-        stopPolyline[i + 1].lng
-      )
-      stopDistances.push(cumulativeDist)
-    }
-    totalRouteLengthKm = cumulativeDist > 0 ? cumulativeDist : 1
   }
 
-  // Detect Next Stop: first stop where stop distance > bus projected distance (with 50m tolerance)
-  let nextIdx = 0
-  while (nextIdx < stopDistances.length - 1 && busKmAlong >= stopDistances[nextIdx] - 0.05) {
-    nextIdx++
+  // Next stop: first stop NOT in passedSet (if no trackerState passedIds yet, first stop ahead of busKmAlong - 30m)
+  let nextIdx = -1
+  if (passedSet.size > 0) {
+    const allPriorPassed = directed.length <= 1 || directed.slice(0, -1).every((s) => passedSet.has(s.stop?.id ?? s.stop_id ?? s.id))
+    nextIdx = directed.findIndex((s, i) => {
+      const id = s.stop?.id ?? s.stop_id ?? s.id
+      if (passedSet.has(id)) return false
+      if (i === directed.length - 1 && !allPriorPassed) return false
+      return true
+    })
+  }
+  if (nextIdx === -1) {
+    nextIdx = 0
+    while (nextIdx < stopDistances.length - 1 && busKmAlong > stopDistances[nextIdx] + 0.03) {
+      nextIdx++
+    }
+  }
+
+  if (reachedTerminus) {
+    nextIdx = directed.length - 1
+    const lastStop = directed[nextIdx]
+    return {
+      hasPassed: Boolean(targetStopId),
+      reachedTerminus: true,
+      isOffRoute: false,
+      isApproxEta: false,
+      nextStop: lastStop,
+      nextStopIndex: nextIdx,
+      remainingKm: 0,
+      remainingStopsCount: 0,
+      etaMinutes: null,
+      speedKmh: speedInfo.etaSpeedKmh,
+      displaySpeedKmh: speedInfo.displaySpeedKmh,
+      isRealSpeed: speedInfo.isRealSpeed,
+      isStationary: true,
+      progressPercent: 100,
+    }
   }
 
   const nextStop = directed[nextIdx] || directed[directed.length - 1]
-  const progressPercent = Math.min(100, Math.max(0, Math.round((busKmAlong / totalRouteLengthKm) * 100)))
+  const progressPercent =
+    trackerState?.progressPercent != null
+      ? trackerState.progressPercent
+      : Math.min(100, Math.max(0, Math.round((busKmAlong / totalRouteLengthKm) * 100)))
   const speedKmh = speedInfo.etaSpeedKmh
+
+  const computeOffRouteApprox = (destStopObj) => {
+    const sLat = Number(destStopObj?.lat)
+    const sLng = Number(destStopObj?.lng)
+    if (!Number.isFinite(sLat) || !Number.isFinite(sLng)) return { remainingKm: 0, etaMinutes: 1 }
+    const remKm = Math.round(haversine(busLat, busLng, sLat, sLng) * 1.4 * 10) / 10
+    const etaMin = Math.max(1, Math.round((remKm / speedKmh) * 60))
+    return { remainingKm: Math.max(0, remKm), etaMinutes: etaMin }
+  }
 
   // Target Stop calculations
   if (targetStopId) {
@@ -308,6 +317,9 @@ export function calculateBusEta({
     if (targetIdx === -1) {
       return {
         hasPassed: false,
+        reachedTerminus: false,
+        isOffRoute,
+        isApproxEta: isOffRoute,
         nextStop,
         nextStopIndex: nextIdx,
         remainingKm: 0,
@@ -322,16 +334,41 @@ export function calculateBusEta({
     }
 
     const targetKmAlong = stopDistances[targetIdx]
+    const isTargetPassed = passedSet.has(targetStopId) || (busKmAlong > targetKmAlong + 0.03)
 
-    // If bus is past target stop by more than 100 meters
-    if (busKmAlong > targetKmAlong + 0.1) {
+    // Never compute a backwards/negative ETA to a PASSED stop
+    if (isTargetPassed) {
       return {
         hasPassed: true,
+        reachedTerminus: false,
+        isOffRoute,
+        isApproxEta: false,
         nextStop,
         nextStopIndex: nextIdx,
         remainingKm: 0,
         remainingStopsCount: 0,
         etaMinutes: null,
+        speedKmh,
+        displaySpeedKmh: speedInfo.displaySpeedKmh,
+        isRealSpeed: speedInfo.isRealSpeed,
+        isStationary: speedInfo.isStationary,
+        progressPercent,
+      }
+    }
+
+    if (isOffRoute) {
+      const targetStopObj = directed[targetIdx]?.stop || directed[targetIdx]
+      const offInfo = computeOffRouteApprox(targetStopObj)
+      return {
+        hasPassed: false,
+        reachedTerminus: false,
+        isOffRoute: true,
+        isApproxEta: true,
+        nextStop,
+        nextStopIndex: nextIdx,
+        remainingKm: offInfo.remainingKm,
+        remainingStopsCount: Math.max(0, targetIdx - nextIdx),
+        etaMinutes: offInfo.etaMinutes,
         speedKmh,
         displaySpeedKmh: speedInfo.displaySpeedKmh,
         isRealSpeed: speedInfo.isRealSpeed,
@@ -347,6 +384,9 @@ export function calculateBusEta({
 
     return {
       hasPassed: false,
+      reachedTerminus: false,
+      isOffRoute: false,
+      isApproxEta: false,
       nextStop,
       nextStopIndex: nextIdx,
       remainingKm: Math.round(remainingKm * 10) / 10,
@@ -361,12 +401,35 @@ export function calculateBusEta({
   }
 
   // Next stop ETA if no target stop specified
+  if (isOffRoute) {
+    const offInfo = computeOffRouteApprox(nextStop?.stop || nextStop)
+    return {
+      hasPassed: false,
+      reachedTerminus: false,
+      isOffRoute: true,
+      isApproxEta: true,
+      nextStop,
+      nextStopIndex: nextIdx,
+      remainingKm: offInfo.remainingKm,
+      remainingStopsCount: Math.max(0, directed.length - 1 - nextIdx),
+      etaMinutes: offInfo.etaMinutes,
+      speedKmh,
+      displaySpeedKmh: speedInfo.displaySpeedKmh,
+      isRealSpeed: speedInfo.isRealSpeed,
+      isStationary: speedInfo.isStationary,
+      progressPercent,
+    }
+  }
+
   const distToNext = Math.max(0, stopDistances[nextIdx] - busKmAlong)
   const rawEtaToNext = (distToNext / speedKmh) * 60
   const etaToNext = Number.isFinite(rawEtaToNext) ? Math.max(1, Math.round(rawEtaToNext)) : 1
 
   return {
     hasPassed: false,
+    reachedTerminus: false,
+    isOffRoute: false,
+    isApproxEta: false,
     nextStop,
     nextStopIndex: nextIdx,
     remainingKm: Math.round(distToNext * 10) / 10,
@@ -397,6 +460,7 @@ export function resolveBoardingStop({
   speedHistory = [],
   positionHistory = [],
   status = 'active',
+  trackerState = null,
 } = {}) {
   const directed = getDirectedStops(tripRouteStops, direction).filter((rs) => {
     const s = rs?.stop || rs
@@ -411,6 +475,8 @@ export function resolveBoardingStop({
       isFromJourney: false,
       nextStopEta: null,
       boardingStopEta: null,
+      aheadCatchableStop: null,
+      nearestRouteStop: null,
     }
   }
 
@@ -422,6 +488,7 @@ export function resolveBoardingStop({
     positionHistory,
     routeGeometry,
     status,
+    trackerState,
   })
 
   let boardingStop = null
@@ -441,23 +508,49 @@ export function resolveBoardingStop({
   const uLng = Number(userPosition?.lng)
   const hasUserPos = Number.isFinite(uLat) && Number.isFinite(uLng)
 
-  if (!boardingStop && hasUserPos) {
-    const startIdx =
-      Number.isInteger(nextStopEta?.nextStopIndex) && nextStopEta.nextStopIndex >= 0
-        ? nextStopEta.nextStopIndex
-        : 0
-    const upcomingStops = directed.slice(startIdx)
-    const candidates = upcomingStops.length > 0 ? upcomingStops : directed
+  const startIdx =
+    Number.isInteger(nextStopEta?.nextStopIndex) && nextStopEta.nextStopIndex >= 0
+      ? nextStopEta.nextStopIndex
+      : 0
+  const passedSet = new Set(trackerState?.passedStopIds || [])
+  const upcomingStops = directed.slice(startIdx).filter((rs) => {
+    const id = rs.stop?.id || rs.stop_id || rs.id
+    return !passedSet.has(id)
+  })
+  const candidates = upcomingStops.length > 0 ? upcomingStops : directed
 
-    let minDist = Infinity
+  let nearestRouteStop = null
+  let minNearestDist = Infinity
+  if (hasUserPos) {
     for (const rs of candidates) {
       const s = rs.stop || rs
       const d = haversine(uLat, uLng, Number(s.lat), Number(s.lng))
-      if (d < minDist) {
-        minDist = d
-        boardingStop = s
+      if (d < minNearestDist) {
+        minNearestDist = d
+        const walkInfo = computeWalkTime({ lat: uLat, lng: uLng }, s, { approximateMultiplier: 1.3 })
+        const eta = calculateBusEta({
+          busPosition,
+          routeStops: directed,
+          direction: 0,
+          targetStopId: s.id,
+          speedHistory,
+          positionHistory,
+          routeGeometry,
+          status,
+          trackerState,
+        })
+        nearestRouteStop = {
+          stop: s,
+          walkMinutes: walkInfo?.walkMinutes ?? null,
+          distanceMeters: walkInfo?.distanceMeters ?? null,
+          busEtaMinutes: eta?.etaMinutes ?? null,
+        }
       }
     }
+  }
+
+  if (!boardingStop && hasUserPos) {
+    boardingStop = nearestRouteStop?.stop || null
   }
 
   if (!boardingStop) {
@@ -475,13 +568,54 @@ export function resolveBoardingStop({
         positionHistory,
         routeGeometry,
         status,
+        trackerState,
       })
     : nextStopEta
+
+  // Find nearest stop AHEAD of the bus that passenger can still reach in time (walkMin <= busEtaMin)
+  let aheadCatchableStop = null
+  if (hasUserPos && !nextStopEta?.reachedTerminus) {
+    let bestWalkDist = Infinity
+    for (const rs of upcomingStops) {
+      const s = rs.stop || rs
+      if (!s?.id || s.id === targetId) continue
+      const walk = computeWalkTime({ lat: uLat, lng: uLng }, s, { approximateMultiplier: 1.3 })
+      const stopEta = calculateBusEta({
+        busPosition,
+        routeStops: directed,
+        direction: 0,
+        targetStopId: s.id,
+        speedHistory,
+        positionHistory,
+        routeGeometry,
+        status,
+        trackerState,
+      })
+      if (
+        walk &&
+        stopEta &&
+        !stopEta.hasPassed &&
+        Number.isFinite(stopEta.etaMinutes) &&
+        walk.walkMinutes <= stopEta.etaMinutes &&
+        walk.distanceMeters < bestWalkDist
+      ) {
+        bestWalkDist = walk.distanceMeters
+        aheadCatchableStop = {
+          stop: s,
+          walkMinutes: walk.walkMinutes,
+          distanceMeters: walk.distanceMeters,
+          busEtaMinutes: stopEta.etaMinutes,
+        }
+      }
+    }
+  }
 
   return {
     boardingStop,
     isFromJourney,
     nextStopEta,
     boardingStopEta,
+    aheadCatchableStop,
+    nearestRouteStop,
   }
 }

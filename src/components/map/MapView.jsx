@@ -14,6 +14,7 @@ import {
   snapBusToPath,
   snapStopsToPath,
   sampleRouteArrows,
+  splitPolylineAtKm,
 } from '@/lib/geo'
 import { calculateBusEta } from '@/lib/eta'
 import { getRoutePathSync, getRoutePath } from '@/lib/roadRouting'
@@ -110,6 +111,12 @@ function createMarkerIcon(type, label = '', isDark = false) {
       className: 'stop-marker',
       iconSize: [13, 13],
       iconAnchor: [6.5, 6.5],
+    },
+    stopPassed: {
+      html: `<div style="width:14px;height:14px;border-radius:50%;background:#94A3B8;border:2px solid #FFFFFF;opacity:0.75;display:flex;align-items:center;justify-content:center;color:#FFFFFF;font-size:9px;font-weight:900;box-shadow:0 1px 3px rgba(0,0,0,0.2);">✓</div>`,
+      className: 'stop-passed-marker',
+      iconSize: [14, 14],
+      iconAnchor: [7, 7],
     },
     nextStop: {
       html: `
@@ -282,7 +289,14 @@ export default function MapView({
     toggleCoveredPath,
     fitBounds,
   } = useMapStore()
-  const { trips, selectedTripId, setSelectedTripId, positionsByTrip, speedsByTrip } = useLiveStore()
+  const {
+    trips,
+    trackerByTrip,
+    selectedTripId,
+    setSelectedTripId,
+    positionsByTrip,
+    speedsByTrip,
+  } = useLiveStore()
   const { routes, routeStops, stops } = useDataStore()
   const { position: userPos, accuracy } = useLocationStore()
   const { resolvedTheme } = useThemeStore()
@@ -410,35 +424,59 @@ export default function MapView({
     const direction = selectedTrip.direction || 0
     const directedGeom = direction === 1 ? [...activeGeom].reverse() : activeGeom
     const directedStops = direction === 1 ? [...highlightOrderedStops].reverse() : highlightOrderedStops
+    const trackerState = selectedTrip.trackerState || trackerByTrip?.[selectedTrip.id] || null
+    const isOffRoute = Boolean(
+      selectedTrip.is_off_route || trackerState?.routeState === 'OFF_ROUTE'
+    )
 
-    const busSnap = snapBusToPath(selectedBusPos, activeGeom, 60, direction)
-    const snappedBusForEta = busSnap
+    let coveredPath = []
+    let remainingPath = directedGeom
+    let busSnap = null
+
+    if (trackerState?.lastOnRouteKm != null) {
+      const splitByKm = splitPolylineAtKm(activeGeom, trackerState.lastOnRouteKm, direction)
+      coveredPath = splitByKm.coveredPath
+      remainingPath = splitByKm.remainingPath
+      if (!isOffRoute) {
+        busSnap = snapBusToPath(selectedBusPos, activeGeom, 60, direction)
+      }
+    } else if (!isOffRoute) {
+      busSnap = snapBusToPath(selectedBusPos, activeGeom, 60, direction)
+      coveredPath = busSnap?.coveredPath || []
+      remainingPath = busSnap?.remainingPath || directedGeom
+    }
+
+    const snappedStops = snapStopsToPath(directedStops, directedGeom)
+    const etaPos = !isOffRoute && busSnap
       ? { ...selectedTrip.position, lat: busSnap.projectedLat, lng: busSnap.projectedLng }
       : selectedTrip.position
 
-    const snappedStops = snapStopsToPath(directedStops, directedGeom)
     const etaInfo = calculateBusEta({
-      busPosition: snappedBusForEta,
+      busPosition: etaPos,
       routeStops: highlightOrderedStops,
       direction,
       positionHistory: positionsByTrip[selectedTrip.id] || [],
       speedHistory: speedsByTrip[selectedTrip.id] || [],
       routeGeometry: activeGeom,
       status: selectedTrip.status,
+      trackerState,
     })
 
     const nextStopId = etaInfo?.nextStop?.stop?.id || etaInfo?.nextStop?.stop_id || null
-    const directionArrows = sampleRouteArrows(busSnap?.remainingPath || directedGeom, 6)
+    const passedIds = new Set(trackerState?.passedStopIds || [])
+    const directionArrows = sampleRouteArrows(remainingPath, 6)
 
     return {
       routeObj: highlightRouteObj,
       fullCoords: directedGeom,
-      coveredPath: busSnap?.coveredPath || [],
-      remainingPath: busSnap?.remainingPath || directedGeom,
+      coveredPath,
+      remainingPath,
       directionArrows,
       busSnap,
+      isOffRoute,
       stops: snappedStops,
       nextStopId,
+      passedIds,
       isApproximate: isApprox,
       color: highlightRouteObj?.color || '#0040FF',
     }
@@ -448,15 +486,20 @@ export default function MapView({
     highlightRouteObj,
     highlightOrderedStops,
     osrmHighlightCache,
+    trackerByTrip,
     positionsByTrip,
     speedsByTrip,
   ])
 
-  // Precompute snapped bus marker coordinates for all visible buses within ~60m of their road path
+  // Precompute snapped bus marker coordinates ONLY for on-route buses within ~60m of their road path
   const snappedBusCoordsById = useMemo(() => {
     const out = {}
     for (const tr of visibleTrips) {
-      if (highlightData && tr.id === selectedTripId && highlightData.busSnap) {
+      const tTracker = tr.trackerState || trackerByTrip?.[tr.id] || null
+      const trOffRoute = Boolean(tr.is_off_route || tTracker?.routeState === 'OFF_ROUTE')
+      if (trOffRoute) continue
+
+      if (highlightData && tr.id === selectedTripId && highlightData.busSnap?.isSnapped) {
         out[tr.id] = [highlightData.busSnap.displayLat, highlightData.busSnap.displayLng]
         continue
       }
@@ -464,11 +507,11 @@ export default function MapView({
       const rGeom = normalizePolylineCoords(rObj?.geometry || osrmHighlightCache[tr.route_id])
       if (rGeom.length >= 2 && tr.position?.lat != null && tr.position?.lng != null) {
         const snap = snapBusToPath(tr.position, rGeom, 60, tr.direction || 0)
-        if (snap) out[tr.id] = [snap.displayLat, snap.displayLng]
+        if (snap?.isSnapped) out[tr.id] = [snap.displayLat, snap.displayLng]
       }
     }
     return out
-  }, [visibleTrips, highlightData, selectedTripId, routes, osrmHighlightCache])
+  }, [visibleTrips, highlightData, selectedTripId, routes, osrmHighlightCache, trackerByTrip])
 
   const effectiveSelectedBusPos =
     selectedTrip && snappedBusCoordsById[selectedTrip.id]
@@ -600,12 +643,21 @@ export default function MapView({
               </>
             )}
 
-            {/* Route Stops snapped to the road line (next stop gets larger marker + label) */}
+            {/* Route Stops snapped to the road line (passed dimmed with tick, next highlighted) */}
             {highlightData.stops.map((rs, idx) => {
-              const isNext = rs.stop.id === highlightData.nextStopId
+              const isPassed = highlightData.passedIds?.has(rs.stop.id)
+              const isNext = !isPassed && rs.stop.id === highlightData.nextStopId
               const isFirst = idx === 0
               const isLast = idx === highlightData.stops.length - 1
-              const iconType = isNext ? 'nextStop' : isFirst ? 'pinA' : isLast ? 'pinB' : 'stop'
+              const iconType = isNext
+                ? 'nextStop'
+                : isPassed && !isFirst && !isLast
+                  ? 'stopPassed'
+                  : isFirst
+                    ? 'pinA'
+                    : isLast
+                      ? 'pinB'
+                      : 'stop'
               const stopLabel = isNext ? localName(rs.stop, i18n.language) : rs.stop.name_en
               const mLat = Number.isFinite(rs.snappedLat) ? rs.snappedLat : Number(rs.stop.lat)
               const mLng = Number.isFinite(rs.snappedLng) ? rs.snappedLng : Number(rs.stop.lng)
@@ -614,7 +666,7 @@ export default function MapView({
                   key={`hl-stop-${rs.stop.id}`}
                   position={[mLat, mLng]}
                   icon={createMarkerIcon(iconType, stopLabel, isDark)}
-                  zIndexOffset={isNext ? 550 : 320}
+                  zIndexOffset={isNext ? 550 : isPassed ? 260 : 320}
                 />
               )
             })}
@@ -790,8 +842,8 @@ export default function MapView({
           </>
         )}
 
-        {/* Dashed Amber Line Between You and Selected Bus on Live */}
-        {showUserBusLink && isValidUserPos && effectiveSelectedBusPos && (
+        {/* Dashed Amber Line Between You and Selected Bus ONLY when bus is on-route */}
+        {showUserBusLink && isValidUserPos && effectiveSelectedBusPos && !highlightData?.isOffRoute && (
           <Polyline
             positions={[
               [uLat, uLng],
@@ -827,17 +879,22 @@ export default function MapView({
             ))}
 
         {/* Live Buses */}
-        {visibleTrips.map((trip) => (
-          <BusMarker
-            key={trip.id}
-            trip={trip}
-            snappedPosition={snappedBusCoordsById[trip.id] || null}
-            isSelected={selectedTripId === trip.id}
-            isNearest={trip.id === nearestTripId}
-            isDimmed={Boolean(allowTripHighlight && selectedTripId && selectedTripId !== trip.id)}
-            onClick={handleBusMarkerClick}
-          />
-        ))}
+        {visibleTrips.map((trip) => {
+          const tTracker = trip.trackerState || trackerByTrip?.[trip.id] || null
+          const trOffRoute = Boolean(trip.is_off_route || tTracker?.routeState === 'OFF_ROUTE')
+          return (
+            <BusMarker
+              key={trip.id}
+              trip={trip}
+              snappedPosition={trOffRoute ? null : (snappedBusCoordsById[trip.id] || null)}
+              isSelected={selectedTripId === trip.id}
+              isNearest={trip.id === nearestTripId}
+              isDimmed={Boolean(allowTripHighlight && selectedTripId && selectedTripId !== trip.id)}
+              isOffRoute={trOffRoute}
+              onClick={handleBusMarkerClick}
+            />
+          )
+        })}
       </MapContainer>
 
       {/* Soft overlay on basemap (only in light mode) */}

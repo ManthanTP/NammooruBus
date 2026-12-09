@@ -15,18 +15,23 @@ const OSRM_WALKING_URL = 'https://routing.openstreetmap.de/routed-foot/route/v1/
 const OSRM_NEAREST_URL = 'https://router.project-osrm.org/nearest/v1/driving'
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000 // 7 days
 const WALK_THROTTLE_MS = 30 * 1000 // At most 1 OSRM request per stop per 30s
+const OFF_ROUTE_THROTTLE_MS = 15 * 1000 // At most 1 OSRM request per 15s per off-route bus
 const TIMEOUT_MS = 8000 // 8 seconds
 
 const memoryDriveCache = new Map()
 const inFlightDriveRequests = new Map()
 const walkStopThrottle = new Map()
 const inFlightWalkRequests = new Map()
+const offRouteBusThrottle = new Map()
+const inFlightOffRouteRequests = new Map()
 
 export function resetRoutingCaches() {
   memoryDriveCache.clear()
   inFlightDriveRequests.clear()
   walkStopThrottle.clear()
   inFlightWalkRequests.clear()
+  offRouteBusThrottle.clear()
+  inFlightOffRouteRequests.clear()
 }
 
 // Simple hash for cache keying
@@ -460,4 +465,121 @@ export async function snapToRoad(lat, lng) {
     console.warn('Failed to snap to road:', err)
     return null
   }
+}
+
+/**
+ * Builds fallback approximate ETA for an off-route bus using straight-line x 1.4 / clampedSpeedKmh.
+ */
+export function buildOffRouteFallbackEta(busPos, targetStopPos, speedKmh = 20) {
+  const b = normalizeCoord(busPos)
+  const s = normalizeCoord(targetStopPos)
+  if (!b || !s) return null
+
+  const clampedSpeed = Math.max(8, Math.min(30, Number(speedKmh) || 20))
+  const approxDistKm = Math.round(haversine(b.lat, b.lng, s.lat, s.lng) * 1.4 * 100) / 100
+  const etaMinutes = Math.max(1, Math.round((approxDistKm / clampedSpeed) * 60))
+
+  return {
+    distanceKm: approxDistKm,
+    etaMinutes,
+    isApproximate: true,
+    source: 'fallback',
+  }
+}
+
+/**
+ * Fetches OSRM driving ETA from a raw off-route bus position to a target stop.
+ * Throttled to at most 1 request per 15 seconds per bus and cached.
+ * Always marks `isApproximate: true` while bus is off route.
+ */
+export async function fetchOffRouteEtaDriving(
+  busPos,
+  targetStopPos,
+  { tripId = 'bus', stopId = 'stop', speedKmh = 20, signal } = {}
+) {
+  const b = normalizeCoord(busPos)
+  const s = normalizeCoord(targetStopPos)
+  if (!b || !s) return null
+
+  const fallback = buildOffRouteFallbackEta(b, s, speedKmh)
+  const busKey = `${tripId}:${stopId}`
+  const coordStr = `${b.lng.toFixed(6)},${b.lat.toFixed(6)};${s.lng.toFixed(6)},${s.lat.toFixed(6)}`
+  const cacheKey = `nb_offroute_drive_${hashString(coordStr)}`
+
+  const clampedSpeed = Math.max(8, Math.min(30, Number(speedKmh) || 20))
+
+  const cached = getCache(cacheKey)
+  if (cached && Number.isFinite(cached.distanceKm)) {
+    return {
+      distanceKm: cached.distanceKm,
+      etaMinutes: Math.max(1, Math.round((cached.distanceKm / clampedSpeed) * 60)),
+      isApproximate: true,
+      source: 'cache',
+    }
+  }
+
+  const throttled = offRouteBusThrottle.get(busKey)
+  if (throttled && Date.now() - throttled.time < OFF_ROUTE_THROTTLE_MS) {
+    const movedKm = haversine(b.lat, b.lng, throttled.fromLat, throttled.fromLng)
+    if (movedKm < 0.3 && throttled.distanceKm != null) {
+      return {
+        distanceKm: throttled.distanceKm,
+        etaMinutes: Math.max(1, Math.round((throttled.distanceKm / clampedSpeed) * 60)),
+        isApproximate: true,
+        source: throttled.source || 'throttle',
+      }
+    }
+    return fallback
+  }
+
+  if (inFlightOffRouteRequests.has(cacheKey)) {
+    return inFlightOffRouteRequests.get(cacheKey)
+  }
+
+  const runReq = async () => {
+    const url = `${OSRM_DRIVING_URL}/${coordStr}?overview=false`
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS)
+
+    try {
+      const res = await fetch(url, { signal: signal || controller.signal })
+      clearTimeout(timeoutId)
+      if (!res.ok) throw new Error(`OSRM off-route error: ${res.status}`)
+      const json = await res.json()
+      const route = json?.routes?.[0]
+      if (!route || !Number.isFinite(Number(route.distance))) {
+        throw new Error('No OSRM off-route distance')
+      }
+
+      const distanceKm = Math.round((Number(route.distance) / 1000) * 100) / 100
+      const etaMinutes = Math.max(1, Math.round((distanceKm / clampedSpeed) * 60))
+      const entry = { distanceKm, etaMinutes, isApproximate: true, source: 'osrm' }
+
+      setCache(cacheKey, { distanceKm })
+      offRouteBusThrottle.set(busKey, {
+        time: Date.now(),
+        distanceKm,
+        source: 'osrm',
+        fromLat: b.lat,
+        fromLng: b.lng,
+      })
+      return entry
+    } catch (_) {
+      clearTimeout(timeoutId)
+      offRouteBusThrottle.set(busKey, {
+        time: Date.now(),
+        distanceKm: fallback.distanceKm,
+        source: 'fallback',
+        fromLat: b.lat,
+        fromLng: b.lng,
+      })
+      return fallback
+    } finally {
+      inFlightOffRouteRequests.delete(cacheKey)
+    }
+  }
+
+  const promise = runReq()
+  inFlightOffRouteRequests.set(cacheKey, promise)
+  return promise
 }

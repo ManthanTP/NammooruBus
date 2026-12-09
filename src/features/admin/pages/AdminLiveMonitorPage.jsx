@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
-import { Activity, AlertTriangle, ShieldAlert, Clock, PowerOff, RefreshCw, Bus } from 'lucide-react'
+import { Activity, AlertTriangle, ShieldAlert, Clock, PowerOff, RefreshCw, GitBranch } from 'lucide-react'
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet'
 import L from 'leaflet'
 import { supabase } from '@/lib/supabase'
@@ -86,7 +86,7 @@ export default function AdminLiveMonitorPage() {
   // Fetch active trips with joined position, route, bus and driver
   const fetchActiveTrips = async () => {
     try {
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('trips')
         .select(`
           id,
@@ -94,6 +94,9 @@ export default function AdminLiveMonitorPage() {
           status,
           crowd_level,
           started_at,
+          diversion_note,
+          is_off_route,
+          off_route_since,
           buses (id, reg_no),
           routes (id, code, name_en, color),
           drivers (id, phone, profiles(id, full_name)),
@@ -101,6 +104,26 @@ export default function AdminLiveMonitorPage() {
         `)
         .neq('status', 'ended')
         .order('started_at', { ascending: false })
+
+      if (error && (error.message?.includes('column') || error.code === '42703')) {
+        const fallback = await supabase
+          .from('trips')
+          .select(`
+            id,
+            direction,
+            status,
+            crowd_level,
+            started_at,
+            buses (id, reg_no),
+            routes (id, code, name_en, color),
+            drivers (id, phone, profiles(id, full_name)),
+            bus_positions (lat, lng, speed_kmh, heading, updated_at)
+          `)
+          .neq('status', 'ended')
+          .order('started_at', { ascending: false })
+        data = fallback.data
+        error = fallback.error
+      }
 
       if (error) throw error
 
@@ -157,6 +180,12 @@ export default function AdminLiveMonitorPage() {
       const isSilent = ageSeconds > 60
       const isDelayed = t.status === 'delayed'
       const isBreakdown = t.status === 'breakdown'
+      const isDiversion = t.status === 'diversion'
+      const isOffRoute = Boolean(t.is_off_route)
+      const offRouteMinutes = isOffRoute && t.off_route_since
+        ? Math.max(0, Math.floor((currentTime - new Date(t.off_route_since).getTime()) / 60000))
+        : 0
+      const unmarkedLongOffRoute = isOffRoute && !isDiversion && offRouteMinutes >= 10
 
       return {
         ...t,
@@ -164,6 +193,10 @@ export default function AdminLiveMonitorPage() {
         isSilent,
         isDelayed,
         isBreakdown,
+        isDiversion,
+        isOffRoute,
+        offRouteMinutes,
+        unmarkedLongOffRoute,
       }
     })
   }, [trips, currentTime])
@@ -171,6 +204,7 @@ export default function AdminLiveMonitorPage() {
   const filteredTrips = useMemo(() => {
     if (filter === 'delayed') return enrichedTrips.filter((t) => t.isDelayed)
     if (filter === 'breakdown') return enrichedTrips.filter((t) => t.isBreakdown)
+    if (filter === 'off_route') return enrichedTrips.filter((t) => t.isOffRoute || t.isDiversion)
     if (filter === 'silent') return enrichedTrips.filter((t) => t.isSilent)
     return enrichedTrips
   }, [enrichedTrips, filter])
@@ -202,15 +236,32 @@ export default function AdminLiveMonitorPage() {
     }
   }
 
+  const unmarkedLongAlerts = enrichedTrips.filter((t) => t.unmarkedLongOffRoute)
+
   const counts = {
     all: enrichedTrips.length,
     delayed: enrichedTrips.filter((t) => t.isDelayed).length,
     breakdown: enrichedTrips.filter((t) => t.isBreakdown).length,
+    off_route: enrichedTrips.filter((t) => t.isOffRoute || t.isDiversion).length,
     silent: enrichedTrips.filter((t) => t.isSilent).length,
   }
 
   return (
     <div className="space-y-6">
+      {/* Unmarked Off-Route > 10 min Warning Banner */}
+      {unmarkedLongAlerts.length > 0 && (
+        <div className="p-3.5 bg-danger/10 border border-danger/30 rounded-card flex items-start gap-2.5 text-xs text-danger font-bold">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div>
+            <span className="block">
+              Off-route warning: {unmarkedLongAlerts.length} active trip(s) off route &gt; 10 min without a marked diversion:
+            </span>
+            <span className="font-mono text-[11px] font-semibold">
+              {unmarkedLongAlerts.map((a) => `Route ${a.routes?.code || '?'} (${a.buses?.reg_no || '---'}, ${a.offRouteMinutes}m)`).join(', ')}
+            </span>
+          </div>
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
@@ -279,6 +330,22 @@ export default function AdminLiveMonitorPage() {
           <span>Breakdown</span>
           <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-white/20">
             {counts.breakdown}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFilter('off_route')}
+          className={`px-3 py-1.5 rounded-input text-xs font-bold transition flex items-center gap-1.5 ${
+            filter === 'off_route'
+              ? 'bg-warning text-navy-900 shadow-soft'
+              : 'bg-surface border border-line text-amber-text hover:bg-amber-soft/50'
+          }`}
+        >
+          <GitBranch className="w-3.5 h-3.5" />
+          <span>Off Route / Diversion</span>
+          <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/10">
+            {counts.off_route}
           </span>
         </button>
 
@@ -399,10 +466,20 @@ export default function AdminLiveMonitorPage() {
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 flex-wrap">
                       {t.isBreakdown && (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-danger text-white">
                           Breakdown
+                        </span>
+                      )}
+                      {t.isDiversion && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-cobalt-500">
+                          Diversion
+                        </span>
+                      )}
+                      {t.isOffRoute && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-[#7A4D00]">
+                          Off route {t.offRouteMinutes > 0 ? `(${t.offRouteMinutes}m)` : ''}
                         </span>
                       )}
                       {t.isDelayed && (

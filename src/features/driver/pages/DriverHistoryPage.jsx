@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   ShieldAlert,
   Users,
+  GitBranch,
 } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { useAuthStore } from '@/store/authStore'
@@ -429,6 +430,38 @@ export default function DriverHistoryPage() {
                     {r.breakdownEvents.map((ev, idx) => (
                       <div key={ev.id || idx} className="text-text font-mono text-[10.5px] print-text-dark">
                         • {new Date(ev.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} — {ev.note}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Diversion Events */}
+                {r.diversionEvents?.length > 0 && (
+                  <div className="p-2.5 bg-amber-100/60 dark:bg-amber-950/30 rounded-input border border-amber-500/30 space-y-1 text-[11px] print-clean">
+                    <div className="font-bold text-[#7A4D00] dark:text-amber-300 flex items-center gap-1">
+                      <GitBranch className="w-3.5 h-3.5" />
+                      <span>Diversions ({r.diversionEvents.length})</span>
+                    </div>
+                    {r.diversionEvents.map((ev, idx) => (
+                      <div key={ev.id || idx} className="text-text font-mono text-[10.5px] print-text-dark">
+                        • {new Date(ev.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} — {ev.note}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Off-Route Events */}
+                {r.offRouteEvents?.length > 0 && (
+                  <div className="p-2.5 bg-sky-50 dark:bg-surface-2 rounded-input border border-line space-y-1 text-[11px] print-clean">
+                    <div className="font-bold text-[#7A4D00] dark:text-amber-300 flex items-center gap-1">
+                      <GitBranch className="w-3.5 h-3.5" />
+                      <span>Off-Route Incidents ({r.offRouteEvents.length})</span>
+                    </div>
+                    {r.offRouteEvents.map((ev, idx) => (
+                      <div key={ev.id || idx} className="text-text font-mono text-[10.5px] print-text-dark">
+                        • {new Date(ev.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {ev.ended_at ? ` – ${new Date(ev.ended_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ' (Ongoing)'}
+                        {ev.max_distance_m != null ? ` • Max ${ev.max_distance_m}m off route` : ''}
                       </div>
                     ))}
                   </div>

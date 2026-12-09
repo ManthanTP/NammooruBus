@@ -13,6 +13,8 @@ import {
   MapPinOff,
   AlertTriangle,
   ShieldAlert,
+  GitBranch,
+  Check,
 } from 'lucide-react'
 import { useLiveStore } from '@/store/liveStore'
 import { useDataStore } from '@/store/dataStore'
@@ -154,11 +156,19 @@ export default function LivePage() {
     return {
       nextStop: etaResult.nextStop,
       boardingStop: comparison.boardingStop,
-      etaMinutes: Number.isFinite(etaResult.etaMinutes) ? etaResult.etaMinutes : 1,
+      etaMinutes: comparison.reachedTerminus
+        ? null
+        : Number.isFinite(etaResult.etaMinutes)
+          ? etaResult.etaMinutes
+          : 1,
       progressPercent: Number.isFinite(etaResult.progressPercent) ? Math.round(etaResult.progressPercent) : 0,
       isRealSpeed: etaResult.isRealSpeed,
       displaySpeedKmh: etaResult.displaySpeedKmh,
       isStationary: etaResult.isStationary,
+      isOffRoute: comparison.isOffRoute,
+      isApproxEta: Boolean(etaResult.isApproxEta || comparison.isOffRoute),
+      reachedTerminus: comparison.reachedTerminus,
+      stopStatuses: comparison.stopStatuses || [],
       walkInfo: hasValidUserPos ? comparison.walkInfo : null,
       isStale: ageSeconds > 60,
       ageMinutes: Math.floor(ageSeconds / 60),
@@ -292,12 +302,26 @@ export default function LivePage() {
               </div>
             </div>
 
-            {/* Status Chip (Check breakdown & delayed before stale!) */}
-            <div className="shrink-0">
+            {/* Status Chip */}
+            <div className="shrink-0 flex items-center gap-1">
               {selectedTrip.status === 'breakdown' ? (
                 <span className="px-2.5 py-0.5 bg-danger/15 text-danger text-[10px] font-bold rounded-full inline-flex items-center gap-1">
                   <ShieldAlert className="w-3 h-3" />
                   <span>{t('live.breakdown', 'Breakdown')}</span>
+                </span>
+              ) : selectedTrip.status === 'diversion' ? (
+                <span className="px-2.5 py-0.5 bg-amber-100 text-[#7A4D00] dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold rounded-full inline-flex items-center gap-1">
+                  <GitBranch className="w-3 h-3" />
+                  <span>{t('live.diversion', 'Diversion')}</span>
+                </span>
+              ) : tripDetails.isOffRoute ? (
+                <span className="px-2.5 py-0.5 bg-amber-100 text-[#7A4D00] dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold rounded-full inline-flex items-center gap-1">
+                  <GitBranch className="w-3 h-3" />
+                  <span>{t('live.off_route', 'Off route')}</span>
+                </span>
+              ) : tripDetails.reachedTerminus ? (
+                <span className="px-2.5 py-0.5 bg-sky-100 text-cobalt-500 text-[10px] font-bold rounded-full">
+                  {t('live.reached_terminus', 'Reached terminus')}
                 </span>
               ) : selectedTrip.status === 'delayed' ? (
                 <span className="px-2.5 py-0.5 bg-amber-100 text-[#7A4D00] dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold rounded-full inline-flex items-center gap-1">
@@ -316,6 +340,28 @@ export default function LivePage() {
               )}
             </div>
           </div>
+
+          {/* Diversion or Off-Route Notice Banner (Diversion note takes priority over generic off-route notice) */}
+          {selectedTrip.status === 'diversion' ? (
+            <div className="p-2.5 bg-amber-100/70 dark:bg-amber-950/40 border border-amber-500/30 rounded-[12px] text-xs text-[#7A4D00] dark:text-amber-200 font-semibold flex items-start gap-2">
+              <GitBranch className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                {selectedTrip.diversion_note
+                  ? t('live.diversion_notice', {
+                      note: selectedTrip.diversion_note,
+                      defaultValue: `Route diversion: ${selectedTrip.diversion_note}`,
+                    })
+                  : t('live.diversion_notice_default', 'This bus is following a temporary diversion. Times are approximate.')}
+              </span>
+            </div>
+          ) : tripDetails.isOffRoute ? (
+            <div className="p-2.5 bg-amber-100/70 dark:bg-amber-950/40 border border-amber-500/30 rounded-[12px] text-xs text-[#7A4D00] dark:text-amber-200 font-semibold flex items-start gap-2">
+              <GitBranch className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                {t('live.off_route_notice', 'This bus is on a different road than usual. Times are approximate.')}
+              </span>
+            </div>
+          ) : null}
 
           {/* Delay / Breakdown Notice Banner */}
           {selectedTrip.status === 'breakdown' && (
@@ -413,8 +459,19 @@ export default function LivePage() {
                 <div className="px-2.5 py-1.5 rounded-[12px] bg-danger/15 text-danger font-heading font-extrabold text-xs">
                   {t('live.delayed', 'Delayed')}
                 </div>
+              ) : tripDetails.reachedTerminus ? (
+                <div className="px-2.5 py-1.5 rounded-[12px] bg-sky-100 text-cobalt-500 font-heading font-extrabold text-[11px]">
+                  {t('live.reached_terminus', 'Reached terminus')}
+                </div>
               ) : (
-                <Countdown value={tripDetails.etaMinutes} label={t('live.eta_label', 'ETA')} unit={t('live.min_short', 'min')} />
+                <div>
+                  <Countdown value={tripDetails.etaMinutes} label={t('live.eta_label', 'ETA')} unit={t('live.min_short', 'min')} />
+                  {tripDetails.isApproxEta && (
+                    <span className="text-[9px] font-bold uppercase text-[#7A4D00] dark:text-amber-300 block">
+                      {t('live.approx_short', 'approx')}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -440,6 +497,31 @@ export default function LivePage() {
                 transition={{ duration: 0.5 }}
               />
             </div>
+
+            {/* Compact Stop Status Strip (Passed greyed + tick, Next highlighted, Upcoming normal) */}
+            {tripDetails.stopStatuses?.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2">
+                {tripDetails.stopStatuses.map((st, sIdx) => {
+                  const isPassed = st.status === 'PASSED'
+                  const isNext = st.status === 'NEXT'
+                  return (
+                    <span
+                      key={st.stopId || sIdx}
+                      className={`px-2 py-0.5 rounded-pill text-[10px] font-bold shrink-0 inline-flex items-center gap-1 border ${
+                        isPassed
+                          ? 'bg-surface-2 text-muted/70 border-line/60 line-through'
+                          : isNext
+                            ? 'bg-amber-500/20 text-[#7A4D00] dark:text-amber-300 border-amber-500/40 font-extrabold'
+                            : 'bg-surface text-text border-line'
+                      }`}
+                    >
+                      {isPassed && <Check className="w-2.5 h-2.5 text-success shrink-0" />}
+                      <span>{localName(st.stop, i18n.language)}</span>
+                    </span>
+                  )
+                })}
+              </div>
+            )}
           </div>
 
           {/* Crowd & Report Action */}
@@ -515,6 +597,16 @@ export default function LivePage() {
                       {trip.status === 'breakdown' && (
                         <span className="text-[9.5px] font-bold text-danger bg-danger/10 px-1.5 py-0.2 rounded-full">
                           {t('live.breakdown', 'Breakdown')}
+                        </span>
+                      )}
+                      {trip.status === 'diversion' && (
+                        <span className="text-[9.5px] font-bold text-[#7A4D00] dark:text-amber-300 bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.2 rounded-full">
+                          {t('live.diversion', 'Diversion')}
+                        </span>
+                      )}
+                      {trip.is_off_route && trip.status !== 'diversion' && (
+                        <span className="text-[9.5px] font-bold text-[#7A4D00] dark:text-amber-300 bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.2 rounded-full">
+                          {t('live.off_route', 'Off route')}
                         </span>
                       )}
                       {trip.status === 'delayed' && (

@@ -1,27 +1,27 @@
 {
   "latest": {
-    "versionName": "1.0.8",
-    "versionCode": 9,
+    "versionName": "1.0.9",
+    "versionCode": 10,
     "releasedAt": "2026-12-09",
     "apkUrl": "/downloads/nammooru-bus.apk",
     "apkSize": "7.3 MB",
     "downloadPage": "/#app",
     "whatsNewPage": "/whats-new",
-    "sha256": "cefdb31003ea955673fe6b224fa047570dec43b3c5fa64ecd6fb9f885f131804"
+    "sha256": "11317edfe2fdde74ae9e443932dcd655f0c46be6f760739ec36e5982614b26c0"
   },
   "minSupportedVersionCode": 1,
   "releaseNotes": {
     "en": [
-      "Road-following route paths & snapped markers",
-      "Visible covered route path & direction arrows",
-      "Consistent walking distance to your boarding stop",
-      "Fixed Delay advisory text placeholder"
+      "Stable windowed bus progress along route paths",
+      "Off-route detection, diversion notes & approx OSRM ETAs",
+      "Passed stops hidden from ETA with catchable stop & next-bus suggestions",
+      "Terminus arrival & direction turnaround stop reset"
     ],
     "kn": [
-      "ರಸ್ತೆ ಮಾರ್ಗವನ್ನು ಅನುಸರಿಸುವ ಬಸ್ ದಾರಿಗಳು ಮತ್ತು ಸ್ನ್ಯಾಪ್ ಆದ ನಿಲ್ದಾಣ/ಬಸ್ ಗುರುತುಗಳು",
-      "ಕ್ರಮಿಸಿದ ದಾರಿ ಸ್ಪಷ್ಟವಾಗಿ ಗೋಚರಿಸುವಿಕೆ ಮತ್ತು ದಿಕ್ಕಿನ ಬಾಣಗಳು",
-      "ನಿಮ್ಮ ಹತ್ತುವ ನಿಲ್ದಾಣಕ್ಕೆ ಏಕರೂಪದ ನಡಿಗೆ ದೂರ ಮತ್ತು ಬಸ್ ETA",
-      "ವಿಳಂಬ ಸೂಚನೆ ಪಠ್ಯ ದೋಷ ಸರಿಪಡಿಸಲಾಗಿದೆ"
+      "ಮಾರ್ಗದ ಉದ್ದಕ್ಕೂ ಸ್ಥಿರವಾದ ವಿಂಡೋಡ್ ಬಸ್ ಪ್ರಗತಿ",
+      "ಮಾರ್ಗದಿಂದ ಹೊರಗೆ ಪತ್ತೆ, ಮಾರ್ಗ ಬದಲಾವಣೆ ಸೂಚನೆ ಮತ್ತು ಅಂದಾಜು OSRM ETA",
+      "ದಾಟಿದ ನಿಲ್ದಾಣಗಳಿಗೆ ETA ನಿಲ್ಲಿಸಿ ಮುಂದಿನ ನಿಲ್ದಾಣ/ಬಸ್ ಸಲಹೆ",
+      "ಕೊನೆಯ ನಿಲ್ದಾಣ ತಲುಪುವಿಕೆ ಮತ್ತು ದಿಕ್ಕು ಬದಲಾವಣೆ ಮರುಹೊಂದಿಕೆ"
     ]
   }
 }
