@@ -483,9 +483,17 @@ export default function AdminReportsPage() {
                         {(tr.offRouteCount > 0 || tr.diversionCount > 0) ? (
                           <div className="space-y-0.5">
                             {tr.offRouteCount > 0 && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-[#7A4D00] dark:bg-amber-950/60 dark:text-amber-300 inline-block mr-1">
-                                {tr.offRouteCount} off-route{tr.maxOffRouteMeters ? ` (${tr.maxOffRouteMeters}m)` : ''}
-                              </span>
+                              <>
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-[#7A4D00] dark:bg-amber-950/60 dark:text-amber-300 inline-block mr-1">
+                                  {tr.offRouteCount} off-route{tr.maxOffRouteMeters ? ` (${tr.maxOffRouteMeters}m)` : ''}
+                                </span>
+                                <span className="text-[10px] text-text-secondary block">
+                                  {tr.detourCalculatedCount > 0
+                                    ? `Detour: ${(tr.totalDetourMeters / 1000).toFixed(2)} km`
+                                    : 'Detour: No'}
+                                  {tr.totalOsrmFailures > 0 ? ` • ${tr.totalOsrmFailures} OSRM err` : ''}
+                                </span>
+                              </>
                             )}
                             {tr.diversionCount > 0 && (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-cobalt-500 inline-block">

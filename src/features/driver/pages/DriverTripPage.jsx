@@ -7,6 +7,7 @@ import { useDataStore } from '@/store/dataStore'
 import { startTracking, stopTracking } from '@/lib/tracker'
 import { calculateBusEta } from '@/lib/eta'
 import { advanceTripTrackerState } from '@/lib/tripTracker'
+import { updateOffRouteDetour, clearDetourForTrip, getEpisodeDetourMetrics } from '@/lib/detourRouter'
 import { getRoutePathSync } from '@/lib/roadRouting'
 import { haversine } from '@/lib/geo'
 import { localName } from '@/lib/formatters'
@@ -137,11 +138,23 @@ export default function DriverTripPage() {
           await supabase.from('trips').update({ is_off_route: true, off_route_since: new Date().toISOString() }).eq('id', trip.id)
         }
       } else if (type === 'end') {
-        const { error: closeErr } = await supabase.rpc('driver_close_off_route_event', {
+        const metrics = getEpisodeDetourMetrics(trip.id)
+        let { error: closeErr } = await supabase.rpc('driver_close_off_route_event', {
           p_trip: trip.id,
           p_event_id: offRouteEventIdRef.current || null,
           p_max_distance_m: Math.round(maxDistM || 0),
+          p_detour_calculated: Boolean(metrics.detourCalculated),
+          p_detour_distance_m: metrics.detourDistanceM ?? null,
+          p_osrm_failures: metrics.osrmFailures ?? 0,
         })
+        if (closeErr && closeErr.message?.includes('driver_close_off_route_event')) {
+          const fallbackClose = await supabase.rpc('driver_close_off_route_event', {
+            p_trip: trip.id,
+            p_event_id: offRouteEventIdRef.current || null,
+            p_max_distance_m: Math.round(maxDistM || 0),
+          })
+          closeErr = fallbackClose.error
+        }
         if (closeErr) {
           await supabase.from('trips').update({ is_off_route: false, off_route_since: null }).eq('id', trip.id)
         }
@@ -205,7 +218,26 @@ export default function DriverTripPage() {
             if (prevT?.routeState !== 'OFF_ROUTE' && nextT.routeState === 'OFF_ROUTE') {
               recordOffRouteTransition('start', nextT.maxOffRouteMeters)
             } else if (prevT?.routeState === 'OFF_ROUTE' && nextT.routeState === 'ON_ROUTE') {
-              recordOffRouteTransition('end', prevT.maxOffRouteMeters)
+              recordOffRouteTransition('end', prevT.maxOffRouteMeters).finally(() => {
+                clearDetourForTrip(trip.id)
+              })
+            }
+
+            if (nextT.routeState === 'OFF_ROUTE') {
+              const targetStop = (rStops || [])
+                .filter((rs) => !(nextT.passedStopIds || []).includes(rs.stop?.id || rs.stop_id))
+                .map((rs) => rs.stop)
+                .find(Boolean)
+              if (targetStop) {
+                updateOffRouteDetour({
+                  tripId: trip.id,
+                  busPos: { lat, lng },
+                  nextStop: targetStop,
+                  routeGeometry: routePath,
+                  lastOnRouteKm: nextT.lastOnRouteKm ?? 0,
+                  direction: tripDirectionRef.current,
+                }).catch(() => {})
+              }
             }
           }
         }
@@ -416,6 +448,7 @@ export default function DriverTripPage() {
     if (trackerStateRef.current?.routeState === 'OFF_ROUTE') {
       await recordOffRouteTransition('end', trackerStateRef.current.maxOffRouteMeters)
     }
+    clearDetourForTrip(trip.id)
     const payload = {
       status: 'ended',
       ended_at: new Date().toISOString(),

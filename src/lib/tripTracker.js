@@ -16,7 +16,83 @@ export const OFF_ROUTE_DURATION_MS = 45000 // 45s
 export const STOP_PASSED_BEYOND_KM = 0.03 // 30m beyond stop along route
 export const STOP_VISIT_RADIUS_KM = 0.04 // came within 40m of stop
 export const STOP_DEPART_RADIUS_KM = 0.05 // and moved past 50m
+export const OFF_ROUTE_STOP_PASS_KM = 0.06 // 60m while off route marks stop passed
 export const TERMINUS_ARRIVAL_KM = 0.06 // 60m from terminus or within 40m of end km
+
+/**
+ * Checks if `stopPos` lies strictly behind the bus's recent travel vector (> ~105 degrees).
+ */
+export function isStopBehindTravelDirection(busPos, recentPositions = [], stopPos = null) {
+  if (!busPos || !stopPos || !Array.isArray(recentPositions) || recentPositions.length < 2) {
+    return false
+  }
+  const first = recentPositions[0]
+  const last = recentPositions[recentPositions.length - 1]
+  const moveKm = haversine(first.lat, first.lng, last.lat, last.lng)
+  if (moveKm < 0.025) return false // need >= 25m of movement for reliable bearing
+
+  const cosLat = Math.cos((Number(busPos.lat) * Math.PI) / 180)
+  const vLat = Number(last.lat) - Number(first.lat)
+  const vLng = (Number(last.lng) - Number(first.lng)) * cosLat
+  const vLen = Math.hypot(vLat, vLng)
+
+  const sLat = Number(stopPos.lat) - Number(busPos.lat)
+  const sLng = (Number(stopPos.lng) - Number(busPos.lng)) * cosLat
+  const sLen = Math.hypot(sLat, sLng)
+  if (vLen === 0 || sLen === 0) return false
+
+  const cosAngle = (vLat * sLat + vLng * sLng) / (vLen * sLen)
+  return cosAngle < -0.25
+}
+
+/**
+ * Finds the nearest point along the directed saved route ahead of `lastOnRouteKm`
+ * where an off-route bus can rejoin the route, plus the remaining saved polyline segment.
+ */
+export function findRejoinPointOnRoute(
+  busPos,
+  routeGeometry = null,
+  lastOnRouteKm = 0,
+  direction = 0,
+  maxAheadKm = 6.0
+) {
+  const bLat = Number(busPos?.lat)
+  const bLng = Number(busPos?.lng)
+  if (!Number.isFinite(bLat) || !Number.isFinite(bLng)) return null
+
+  const directedGeom = normalizePolylineCoords(routeGeometry, [{ lat: bLat, lng: bLng }])
+  if (directedGeom.length < 2) return null
+  const orderedCoords = direction === 1 ? [...directedGeom].reverse() : directedGeom
+
+  const cum = [0]
+  let totalKm = 0
+  for (let i = 0; i < orderedCoords.length - 1; i++) {
+    totalKm += haversine(
+      orderedCoords[i][0],
+      orderedCoords[i][1],
+      orderedCoords[i + 1][0],
+      orderedCoords[i + 1][1]
+    )
+    cum.push(totalKm)
+  }
+
+  const startSearchKm = Math.max(0, (Number(lastOnRouteKm) || 0) + 0.05)
+  if (startSearchKm >= totalKm) return null
+  const endSearchKm = Math.min(totalKm, startSearchKm + maxAheadKm)
+
+  const proj = projectPointWindowed({ lat: bLat, lng: bLng }, orderedCoords, cum, startSearchKm, endSearchKm)
+  if (!proj?.point) return null
+
+  return {
+    lat: proj.point[0],
+    lng: proj.point[1],
+    kmAlongRoute: proj.kmAlongRoute,
+    distFromBusKm: proj.distKm,
+    orderedCoords,
+    cumKm: cum,
+    totalKm,
+  }
+}
 
 export function getOrderedStops(routeStops = [], direction = 0) {
   const sorted = [...(routeStops || [])]
@@ -157,6 +233,7 @@ export function createInitialTripTrackerState(tripId, direction = 0) {
     offRouteSinceMs: null,
     maxOffRouteMeters: 0,
     distFromRouteMeters: 0,
+    recentRawPositions: [],
     reachedTerminus: false,
     passedStopIds: [],
     minDistToStopKm: {},
@@ -215,6 +292,14 @@ export function advanceTripTrackerState(
 
   const distFromRouteMeters = Number.isFinite(proj.distKm) ? Math.round(proj.distKm * 1000) : 0
   const candidateKm = Number.isFinite(proj.kmAlongRoute) ? proj.kmAlongRoute : 0
+
+  // Maintain recent raw positions (> 15m apart) for reliable direction of travel vector
+  const prevRecent = Array.isArray(base.recentRawPositions) ? base.recentRawPositions : []
+  const lastRecent = prevRecent[prevRecent.length - 1]
+  const movedSinceRecentKm = lastRecent ? haversine(lastRecent.lat, lastRecent.lng, lat, lng) : Infinity
+  const recentRawPositions = movedSinceRecentKm >= 0.015
+    ? [...prevRecent.slice(-3), { lat, lng, ts: sampleMs }]
+    : prevRecent
 
   // --- Hysteresis Off-Route Detection ---
   let routeState = base.routeState
@@ -371,6 +456,49 @@ export function advanceTripTrackerState(
         }
       }
     }
+  } else if (routeState === 'OFF_ROUTE' && !isPositionSuspect) {
+    // While OFF_ROUTE: coming within 60m of a stop marks it PASSED immediately,
+    // and stops clearly behind travel direction (skipped or driven past) advance to following stops.
+    for (let i = 0; i < directedStops.length; i++) {
+      const rs = directedStops[i]
+      const stop = rs.stop || rs
+      const stopId = stop.id || rs.stop_id || rs.id
+      if (!stopId) continue
+
+      const dToStopKm = haversine(lat, lng, Number(stop.lat), Number(stop.lng))
+      const prevMin = minDistMap[stopId] ?? Infinity
+      minDistMap[stopId] = Math.min(prevMin, dToStopKm)
+
+      if (passedSet.has(stopId)) continue
+
+      const isTerminus = i === directedStops.length - 1
+      const allPriorPassed =
+        i === 0 ||
+        directedStops.slice(0, i).every((p) => {
+          const pId = p.stop?.id || p.stop_id || p.id
+          return passedSet.has(pId)
+        })
+
+      if (!allPriorPassed) continue
+
+      if (dToStopKm <= OFF_ROUTE_STOP_PASS_KM) {
+        passedSet.add(stopId)
+        continue
+      }
+
+      if (!isTerminus) {
+        const stopBehind = isStopBehindTravelDirection(
+          { lat, lng },
+          recentRawPositions,
+          { lat: Number(stop.lat), lng: Number(stop.lng) }
+        )
+        const approachedAndLeftBehind = minDistMap[stopId] <= 0.15 && dToStopKm > minDistMap[stopId] + 0.04
+        const projectedFarAheadAndBehind = candidateKm > (stopDistancesKm[i] ?? 0) + 0.12 && stopBehind
+        if ((stopBehind && approachedAndLeftBehind) || projectedFarAheadAndBehind) {
+          passedSet.add(stopId)
+        }
+      }
+    }
   }
 
   // Terminus cannot become NEXT if any prior stop is still un-passed
@@ -455,6 +583,7 @@ export function advanceTripTrackerState(
     offRouteSinceMs,
     maxOffRouteMeters,
     distFromRouteMeters,
+    recentRawPositions,
     reachedTerminus,
     passedStopIds: Array.from(passedSet),
     minDistToStopKm: minDistMap,

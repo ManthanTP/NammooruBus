@@ -18,6 +18,7 @@ import {
 } from '@/lib/geo'
 import { calculateBusEta } from '@/lib/eta'
 import { getRoutePathSync, getRoutePath } from '@/lib/roadRouting'
+import { getCachedDetour } from '@/lib/detourRouter'
 import { localName } from '@/lib/formatters'
 import { useAuthStore } from '@/store/authStore'
 import { supabase } from '@/lib/supabase'
@@ -292,6 +293,7 @@ export default function MapView({
   const {
     trips,
     trackerByTrip,
+    detourByTrip,
     selectedTripId,
     setSelectedTripId,
     positionsByTrip,
@@ -462,9 +464,14 @@ export default function MapView({
       trackerState,
     })
 
-    const nextStopId = etaInfo?.nextStop?.stop?.id || etaInfo?.nextStop?.stop_id || null
+    const nextStopObj = etaInfo?.nextStop?.stop || null
+    const nextStopId = nextStopObj?.id || etaInfo?.nextStop?.stop_id || null
     const passedIds = new Set(trackerState?.passedStopIds || [])
     const directionArrows = sampleRouteArrows(remainingPath, 6)
+    const rawDetour = isOffRoute
+      ? detourByTrip?.[selectedTrip.id] || getCachedDetour(selectedTrip.id, selectedBusPos, nextStopObj)
+      : null
+    const detour = rawDetour?.polyline?.length >= 2 ? rawDetour : null
 
     return {
       routeObj: highlightRouteObj,
@@ -472,6 +479,7 @@ export default function MapView({
       coveredPath,
       remainingPath,
       directionArrows,
+      detour,
       busSnap,
       isOffRoute,
       stops: snappedStops,
@@ -487,6 +495,7 @@ export default function MapView({
     highlightOrderedStops,
     osrmHighlightCache,
     trackerByTrip,
+    detourByTrip,
     positionsByTrip,
     speedsByTrip,
   ])
@@ -640,6 +649,34 @@ export default function MapView({
                     zIndexOffset={480}
                   />
                 ))}
+              </>
+            )}
+
+            {/* Off-route detour path: dashed amber with thin white casing, above covered/saved route */}
+            {highlightData.isOffRoute && highlightData.detour?.polyline?.length > 1 && (
+              <>
+                <Polyline
+                  positions={highlightData.detour.polyline}
+                  pathOptions={{
+                    color: '#FFFFFF',
+                    weight: 7.5,
+                    dashArray: highlightData.detour.isFallbackStraight ? '3, 7' : '10, 8',
+                    opacity: 0.95,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                  }}
+                />
+                <Polyline
+                  positions={highlightData.detour.polyline}
+                  pathOptions={{
+                    color: '#F59E0B',
+                    weight: 5,
+                    dashArray: highlightData.detour.isFallbackStraight ? '3, 7' : '10, 8',
+                    opacity: 1,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                  }}
+                />
               </>
             )}
 
@@ -944,11 +981,21 @@ export default function MapView({
         </div>
       )}
 
-      {/* Approximate Path Chip */}
-      {hasAnyApproximate && (
-        <div className="absolute bottom-2 left-2 z-[450] bg-surface/95 backdrop-blur-md px-3 py-1 rounded-pill border border-line text-[10px] font-bold text-muted shadow-xs pointer-events-none flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-          <span>{t('live.approximate_path', 'Approximate path')}</span>
+      {/* Detour Legend & Approximate Path Chips */}
+      {(hasAnyApproximate || (highlightData?.isOffRoute && highlightData?.detour?.polyline?.length > 1)) && (
+        <div className="absolute bottom-2 left-2 z-[450] flex flex-col gap-1 items-start pointer-events-none">
+          {highlightData?.isOffRoute && highlightData?.detour?.polyline?.length > 1 && (
+            <div className="bg-surface/95 backdrop-blur-md px-2.5 py-1 rounded-pill border border-amber-500/40 text-[10px] font-bold text-[#7A4D00] dark:text-amber-300 shadow-xs flex items-center gap-1.5">
+              <span className="w-4 h-0 border-t-2 border-dashed border-amber-500 shrink-0" />
+              <span>{t('live.new_path_legend', 'New path to next stop')}</span>
+            </div>
+          )}
+          {hasAnyApproximate && (
+            <div className="bg-surface/95 backdrop-blur-md px-3 py-1 rounded-pill border border-line text-[10px] font-bold text-muted shadow-xs flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+              <span>{t('live.approximate_path', 'Approximate path')}</span>
+            </div>
+          )}
         </div>
       )}
     </div>

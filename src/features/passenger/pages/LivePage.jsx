@@ -172,6 +172,7 @@ export default function LivePage() {
       walkInfo: hasValidUserPos ? comparison.walkInfo : null,
       isStale: ageSeconds > 60,
       ageMinutes: Math.floor(ageSeconds / 60),
+      updatedSecondsAgo: comparison.updatedSecondsAgo ?? ageSeconds,
     }
   }, [selectedTrip, comparison, hasValidUserPos])
 
@@ -298,6 +299,9 @@ export default function LivePage() {
                     : selectedTrip.status === 'breakdown'
                       ? ` • ${t('live.stopped_status', 'Stopped')}`
                       : ''}
+                  {tripDetails.updatedSecondsAgo != null
+                    ? ` • ${t('live.updated_seconds_ago', { secs: tripDetails.updatedSecondsAgo, defaultValue: `Updated ${tripDetails.updatedSecondsAgo}s ago` })}`
+                    : ''}
                 </span>
               </div>
             </div>
@@ -468,7 +472,7 @@ export default function LivePage() {
                   <Countdown value={tripDetails.etaMinutes} label={t('live.eta_label', 'ETA')} unit={t('live.min_short', 'min')} />
                   {tripDetails.isApproxEta && (
                     <span className="text-[9px] font-bold uppercase text-[#7A4D00] dark:text-amber-300 block">
-                      {t('live.approx_short', 'approx')}
+                      {t('live.approx_title', 'Approx.')}
                     </span>
                   )}
                 </div>

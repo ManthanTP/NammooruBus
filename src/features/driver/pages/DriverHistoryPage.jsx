@@ -462,6 +462,10 @@ export default function DriverHistoryPage() {
                         • {new Date(ev.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         {ev.ended_at ? ` – ${new Date(ev.ended_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ' (Ongoing)'}
                         {ev.max_distance_m != null ? ` • Max ${ev.max_distance_m}m off route` : ''}
+                        {ev.detour_calculated
+                          ? ` • Detour ${ev.detour_distance_m != null ? `${(ev.detour_distance_m / 1000).toFixed(2)} km` : 'yes'}`
+                          : ' • No detour'}
+                        {ev.osrm_failures > 0 ? ` • ${ev.osrm_failures} OSRM fail` : ''}
                       </div>
                     ))}
                   </div>

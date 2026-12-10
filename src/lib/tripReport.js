@@ -113,6 +113,9 @@ export function buildTripReport(trip, events = [], crowdReports = [], fallbackDi
       started_at: e.created_at,
       ended_at: e.ended_at || null,
       max_distance_m: e.max_distance_m != null ? Number(e.max_distance_m) : null,
+      detour_calculated: Boolean(e.detour_calculated),
+      detour_distance_m: e.detour_distance_m != null ? Number(e.detour_distance_m) : null,
+      osrm_failures: e.osrm_failures != null ? Number(e.osrm_failures) : 0,
       note: e.note || 'Deviated from saved route',
     }))
 
@@ -175,6 +178,15 @@ export function buildTripReport(trip, events = [], crowdReports = [], fallbackDi
       (max, ev) => (Number.isFinite(ev.max_distance_m) && ev.max_distance_m > max ? ev.max_distance_m : max),
       0
     ),
+    detourCalculatedCount: offRouteEvents.filter((ev) => ev.detour_calculated).length,
+    totalDetourMeters: offRouteEvents.reduce(
+      (sum, ev) => sum + (Number.isFinite(ev.detour_distance_m) && ev.detour_distance_m > 0 ? ev.detour_distance_m : 0),
+      0
+    ),
+    totalOsrmFailures: offRouteEvents.reduce(
+      (sum, ev) => sum + (Number.isFinite(ev.osrm_failures) && ev.osrm_failures > 0 ? ev.osrm_failures : 0),
+      0
+    ),
     crowdTimeline,
     peakCrowd,
     passengerCrowdReportCount: reports.length,
@@ -224,7 +236,11 @@ function formatEventDetails(events = [], type) {
       if (type === 'off_route') {
         const end = e.ended_at ? new Date(e.ended_at).toISOString() : 'ongoing'
         const maxM = e.max_distance_m != null ? `, max ${e.max_distance_m}m` : ''
-        return `${ts} -> ${end}${maxM}`
+        const detourInfo = e.detour_calculated
+          ? `, detour ${e.detour_distance_m != null ? `${e.detour_distance_m}m` : 'yes'}`
+          : ', detour no'
+        const osrmInfo = e.osrm_failures > 0 ? `, osrm_fail ${e.osrm_failures}` : ''
+        return `${ts} -> ${end}${maxM}${detourInfo}${osrmInfo}`
       }
       return `${e.timestamp || ''} [${e.source}] ${e.level}`
     })
@@ -250,6 +266,8 @@ export function buildDriverTripsCsv(reports = []) {
     'Diversion Events',
     'Diversion Details',
     'Off-Route Events',
+    'Detour Distance (m)',
+    'OSRM Failures',
     'Off-Route Details',
     'Peak Crowd',
     'Passenger Crowd Reports',
@@ -274,6 +292,8 @@ export function buildDriverTripsCsv(reports = []) {
     r.diversionCount ?? 0,
     formatEventDetails(r.diversionEvents, 'diversion'),
     r.offRouteCount ?? 0,
+    r.totalDetourMeters ?? 0,
+    r.totalOsrmFailures ?? 0,
     formatEventDetails(r.offRouteEvents, 'off_route'),
     r.peakCrowd || 'unknown',
     r.passengerCrowdReportCount ?? 0,
@@ -301,6 +321,8 @@ export function buildAdminTripsCsv(reports = []) {
     'Breakdown Details',
     'Diversions',
     'Off-Route Events',
+    'Detour Distance (m)',
+    'OSRM Failures',
     'Off-Route Details',
     'Peak Crowd',
     'Passenger Crowd Reports',
@@ -323,6 +345,8 @@ export function buildAdminTripsCsv(reports = []) {
     formatEventDetails(r.breakdownEvents, 'breakdown'),
     r.diversionCount ?? 0,
     r.offRouteCount ?? 0,
+    r.totalDetourMeters ?? 0,
+    r.totalOsrmFailures ?? 0,
     formatEventDetails(r.offRouteEvents, 'off_route'),
     r.peakCrowd || 'unknown',
     r.passengerCrowdReportCount ?? 0,

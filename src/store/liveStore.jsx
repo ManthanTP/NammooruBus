@@ -3,12 +3,10 @@ import { supabase } from '@/lib/supabase'
 import { resolveCrowdLevel, normalizeCrowdLevel } from '@/lib/crowd'
 import { advanceTripTrackerState } from '@/lib/tripTracker'
 import { getRoutePathSync } from '@/lib/roadRouting'
+import { updateOffRouteDetour, clearDetourForTrip } from '@/lib/detourRouter'
 import { useDataStore } from '@/store/dataStore'
 
-function updateTripTracker(prevTrackerMap, trip, pos, now = Date.now()) {
-  if (!trip?.id || pos?.lat == null || pos?.lng == null) {
-    return prevTrackerMap[trip?.id] || null
-  }
+function resolveRouteContextForTrip(trip) {
   const { routes, routeStops, stops } = useDataStore.getState()
   const routeObj = routes.find((r) => r.id === trip.route_id) || trip.route || null
   const rStops = routeStops
@@ -18,12 +16,19 @@ function updateTripTracker(prevTrackerMap, trip, pos, now = Date.now()) {
       stop: stops.find((s) => s.id === rs.stop_id) || { id: rs.stop_id },
     }))
     .filter((rs) => rs.stop?.lat != null && rs.stop?.lng != null)
+  const pathSync = rStops.length > 0 ? getRoutePathSync(routeObj, rStops) : { polyline: [] }
+  return { routeObj, rStops, polyline: pathSync.polyline }
+}
 
+function updateTripTracker(prevTrackerMap, trip, pos, now = Date.now()) {
+  if (!trip?.id || pos?.lat == null || pos?.lng == null) {
+    return prevTrackerMap[trip?.id] || null
+  }
+  const { rStops, polyline } = resolveRouteContextForTrip(trip)
   if (rStops.length === 0) {
     return prevTrackerMap[trip.id] || null
   }
 
-  const pathSync = getRoutePathSync(routeObj, rStops)
   return advanceTripTrackerState(
     prevTrackerMap[trip.id] || null,
     {
@@ -34,7 +39,7 @@ function updateTripTracker(prevTrackerMap, trip, pos, now = Date.now()) {
       direction: trip.direction || 0,
     },
     {
-      routeGeometry: pathSync.polyline,
+      routeGeometry: polyline,
       routeStops: rStops,
       nowMs: now,
     }
@@ -60,6 +65,7 @@ function computeEffectiveTripCrowd(trip, reportsByTrip, now = Date.now()) {
 export const useLiveStore = create((set, get) => ({
   trips: [], // Active trips with joined bus_positions, route, trackerState, and effective crowd
   trackerByTrip: {}, // Map of trip_id -> stateful windowed tracker state
+  detourByTrip: {}, // Map of trip_id -> off-route OSRM / fallback detour state
   speedsByTrip: {}, // Map of trip_id -> array of recent real speeds (> 1 km/h)
   positionsByTrip: {}, // Map of trip_id -> array of last 5 position updates { lat, lng, speed_kmh, updated_at }
   crowdReportsByTrip: {}, // Map of trip_id -> recent passenger crowd_reports
@@ -206,10 +212,36 @@ export const useLiveStore = create((set, get) => ({
 
         const crowdInfo = computeEffectiveTripCrowd(t, reportsByTrip, now)
         const trackerState = trackers[t.id] || null
+        const isOffRoute = trackerState
+          ? trackerState.routeState === 'OFF_ROUTE'
+          : Boolean(t.is_off_route)
+
+        if (!isOffRoute && get().detourByTrip[t.id]) {
+          clearDetourForTrip(t.id)
+        } else if (isOffRoute && trackerState?.nextStop) {
+          const { polyline } = resolveRouteContextForTrip(t)
+          const nextStStatus = trackerState.stopStatuses?.[trackerState.nextStopIndex]
+          updateOffRouteDetour({
+            tripId: t.id,
+            busPos: pos,
+            nextStop: trackerState.nextStop,
+            nextStopKm: nextStStatus?.kmAlongRoute ?? 0,
+            routeGeometry: polyline,
+            lastOnRouteKm: trackerState.lastOnRouteKm ?? 0,
+            direction: t.direction || 0,
+          }).then((detour) => {
+            if (detour) {
+              set((s) => ({
+                detourByTrip: { ...s.detourByTrip, [t.id]: detour },
+              }))
+            }
+          })
+        }
+
         return {
           ...t,
           trackerState,
-          is_off_route: Boolean(t.is_off_route || trackerState?.routeState === 'OFF_ROUTE'),
+          is_off_route: isOffRoute,
           effective_crowd: crowdInfo.level,
           crowd_source: crowdInfo.source,
           crowd_report_count: crowdInfo.recentReportCount,
@@ -294,14 +326,39 @@ export const useLiveStore = create((set, get) => ({
                 ? { ...state.trackerByTrip, [newPos.trip_id]: nextTracker }
                 : state.trackerByTrip
 
+              const isOffRoute = nextTracker
+                ? nextTracker.routeState === 'OFF_ROUTE'
+                : Boolean(updatedTrips[tripIndex].is_off_route)
+
+              const updatedDetours = { ...state.detourByTrip }
+              if (!isOffRoute) {
+                clearDetourForTrip(newPos.trip_id)
+                delete updatedDetours[newPos.trip_id]
+              } else if (nextTracker?.nextStop) {
+                const { polyline } = resolveRouteContextForTrip(updatedTrips[tripIndex])
+                const nextStStatus = nextTracker.stopStatuses?.[nextTracker.nextStopIndex]
+                updateOffRouteDetour({
+                  tripId: newPos.trip_id,
+                  busPos: newPos,
+                  nextStop: nextTracker.nextStop,
+                  nextStopKm: nextStStatus?.kmAlongRoute ?? 0,
+                  routeGeometry: polyline,
+                  lastOnRouteKm: nextTracker.lastOnRouteKm ?? 0,
+                  direction: updatedTrips[tripIndex].direction || 0,
+                }).then((detour) => {
+                  if (detour) {
+                    set((s) => ({
+                      detourByTrip: { ...s.detourByTrip, [newPos.trip_id]: detour },
+                    }))
+                  }
+                })
+              }
+
               updatedTrips[tripIndex] = {
                 ...updatedTrips[tripIndex],
                 position: newPos,
                 trackerState: nextTracker || updatedTrips[tripIndex].trackerState,
-                is_off_route: Boolean(
-                  updatedTrips[tripIndex].is_off_route ||
-                  nextTracker?.routeState === 'OFF_ROUTE'
-                ),
+                is_off_route: isOffRoute,
               }
 
               const currentSpeeds = state.speedsByTrip[newPos.trip_id] || []
@@ -330,6 +387,7 @@ export const useLiveStore = create((set, get) => ({
               return {
                 trips: updatedTrips,
                 trackerByTrip: updatedTrackers,
+                detourByTrip: updatedDetours,
                 speedsByTrip: updatedSpeeds,
                 positionsByTrip: updatedPositions,
                 isReconnecting: false,
@@ -453,6 +511,7 @@ export const useLiveStore = create((set, get) => ({
     set({
       trips: [],
       trackerByTrip: {},
+      detourByTrip: {},
       speedsByTrip: {},
       positionsByTrip: {},
       crowdReportsByTrip: {},

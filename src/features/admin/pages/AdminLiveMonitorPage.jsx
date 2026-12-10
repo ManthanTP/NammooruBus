@@ -1,12 +1,16 @@
 import { useState, useEffect, useMemo } from 'react'
 import { Activity, AlertTriangle, ShieldAlert, Clock, PowerOff, RefreshCw, GitBranch } from 'lucide-react'
-import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet'
+import { MapContainer, TileLayer, Polyline, Marker, Popup, useMap } from 'react-leaflet'
 import L from 'leaflet'
 import { supabase } from '@/lib/supabase'
+import { useDataStore } from '@/store/dataStore'
 import { useToastStore } from '@/components/ui/Toast'
 import ConfirmDialog from '../components/ConfirmDialog'
 import RouteBadge from '@/components/ui/RouteBadge'
 import { getTileUrl } from '@/lib/mapConfig'
+import { getRoutePathSync } from '@/lib/roadRouting'
+import { calculateBusEta } from '@/lib/eta'
+import { updateOffRouteDetour, getCachedDetour } from '@/lib/detourRouter'
 
 const TILE_URL = getTileUrl()
 const DEFAULT_LAT = parseFloat(import.meta.env.VITE_DEFAULT_LAT || '15.3647')
@@ -69,13 +73,22 @@ function MapAutoCenter({ trips, selectedTripId }) {
 
 export default function AdminLiveMonitorPage() {
   const [trips, setTrips] = useState([])
+  const [offRouteEventByTrip, setOffRouteEventByTrip] = useState({})
+  const [selectedDetour, setSelectedDetour] = useState(null)
   const [loading, setLoading] = useState(true)
   const [selectedTripId, setSelectedTripId] = useState(null)
   const [filter, setFilter] = useState('all') // 'all' | 'delayed' | 'breakdown' | 'silent'
   const [endTripDialog, setEndTripDialog] = useState({ isOpen: false, trip: null })
   const [currentTime, setCurrentTime] = useState(Date.now())
 
+  const { stops, routeStops, routes, initData } = useDataStore()
   const { addToast } = useToastStore()
+
+  useEffect(() => {
+    if (routes.length === 0 || stops.length === 0) {
+      initData()
+    }
+  }, [routes.length, stops.length, initData])
 
   // Heartbeat to update seconds counter
   useEffect(() => {
@@ -98,7 +111,7 @@ export default function AdminLiveMonitorPage() {
           is_off_route,
           off_route_since,
           buses (id, reg_no),
-          routes (id, code, name_en, color),
+          routes (id, code, name_en, color, geometry),
           drivers (id, phone, profiles(id, full_name)),
           bus_positions (lat, lng, speed_kmh, heading, updated_at)
         `)
@@ -115,7 +128,7 @@ export default function AdminLiveMonitorPage() {
             crowd_level,
             started_at,
             buses (id, reg_no),
-            routes (id, code, name_en, color),
+            routes (id, code, name_en, color, geometry),
             drivers (id, phone, profiles(id, full_name)),
             bus_positions (lat, lng, speed_kmh, heading, updated_at)
           `)
@@ -139,6 +152,23 @@ export default function AdminLiveMonitorPage() {
       })
 
       setTrips(normalized)
+
+      const activeIds = normalized.map((t) => t.id)
+      if (activeIds.length > 0) {
+        const { data: evData } = await supabase
+          .from('trip_events')
+          .select('*')
+          .in('trip_id', activeIds)
+          .eq('event_type', 'off_route')
+          .order('created_at', { ascending: false })
+        const evMap = {}
+        ;(evData || []).forEach((ev) => {
+          if (!evMap[ev.trip_id]) evMap[ev.trip_id] = ev
+        })
+        setOffRouteEventByTrip(evMap)
+      } else {
+        setOffRouteEventByTrip({})
+      }
     } catch (err) {
       addToast({ message: `Failed to load active fleet trips: ${err.message}`, type: 'error' })
     } finally {
@@ -208,6 +238,81 @@ export default function AdminLiveMonitorPage() {
     if (filter === 'silent') return enrichedTrips.filter((t) => t.isSilent)
     return enrichedTrips
   }, [enrichedTrips, filter])
+
+  const selectedMonitorTrip = useMemo(
+    () => enrichedTrips.find((t) => t.id === selectedTripId) || null,
+    [enrichedTrips, selectedTripId]
+  )
+
+  const selectedMonitorRouteData = useMemo(() => {
+    if (!selectedMonitorTrip) return null
+    const routeId = selectedMonitorTrip.route_id || selectedMonitorTrip.routes?.id
+    const routeObj = routes.find((r) => r.id === routeId) || selectedMonitorTrip.routes || null
+    const rStops = routeStops
+      .filter((rs) => rs.route_id === routeId)
+      .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
+      .map((rs) => ({
+        ...rs,
+        stop: stops.find((s) => s.id === rs.stop_id) || null,
+      }))
+      .filter((rs) => rs.stop?.lat != null && rs.stop?.lng != null)
+
+    const resolved = getRoutePathSync(routeObj, rStops)
+    const savedGeom = resolved?.polyline || []
+    const directedGeom = selectedMonitorTrip.direction === 1 ? [...savedGeom].reverse() : savedGeom
+
+    const etaInfo = selectedMonitorTrip.position?.lat != null && rStops.length > 0
+      ? calculateBusEta({
+          busPosition: selectedMonitorTrip.position,
+          routeStops: rStops,
+          direction: selectedMonitorTrip.direction || 0,
+          routeGeometry: routeObj?.geometry || savedGeom,
+          status: selectedMonitorTrip.status,
+        })
+      : null
+
+    return {
+      savedGeom,
+      directedGeom,
+      nextStop: etaInfo?.nextStop?.stop || null,
+    }
+  }, [selectedMonitorTrip, routes, routeStops, stops])
+
+  useEffect(() => {
+    if (
+      !selectedMonitorTrip ||
+      !(selectedMonitorTrip.isOffRoute || selectedMonitorTrip.isDiversion) ||
+      !selectedMonitorTrip.position?.lat ||
+      !selectedMonitorRouteData?.nextStop
+    ) {
+      setSelectedDetour(null)
+      return
+    }
+
+    const cached = getCachedDetour(
+      selectedMonitorTrip.id,
+      selectedMonitorTrip.position,
+      selectedMonitorRouteData.nextStop
+    )
+    if (cached) setSelectedDetour(cached)
+
+    let cancelled = false
+    updateOffRouteDetour({
+      tripId: selectedMonitorTrip.id,
+      busPos: selectedMonitorTrip.position,
+      nextStop: selectedMonitorRouteData.nextStop,
+      routeGeometry: selectedMonitorRouteData.savedGeom,
+      direction: selectedMonitorTrip.direction || 0,
+    }).then((res) => {
+      if (!cancelled && res?.polyline?.length >= 2) {
+        setSelectedDetour(res)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [selectedMonitorTrip, selectedMonitorRouteData])
 
   // Force End Trip
   const handleForceEndTrip = async () => {
@@ -386,6 +491,46 @@ export default function AdminLiveMonitorPage() {
               />
               <MapAutoCenter trips={filteredTrips} selectedTripId={selectedTripId} />
 
+              {/* Saved route and dashed amber detour path for selected bus */}
+              {selectedMonitorRouteData?.directedGeom?.length > 1 && (
+                <Polyline
+                  positions={selectedMonitorRouteData.directedGeom}
+                  pathOptions={{
+                    color: selectedMonitorTrip?.routes?.color || '#2563EB',
+                    weight: 5,
+                    opacity: 0.75,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                  }}
+                />
+              )}
+              {selectedDetour?.polyline?.length > 1 && (selectedMonitorTrip?.isOffRoute || selectedMonitorTrip?.isDiversion) && (
+                <>
+                  <Polyline
+                    positions={selectedDetour.polyline}
+                    pathOptions={{
+                      color: '#FFFFFF',
+                      weight: 7.5,
+                      dashArray: selectedDetour.isFallbackStraight ? '3, 7' : '10, 8',
+                      opacity: 0.95,
+                      lineCap: 'round',
+                      lineJoin: 'round',
+                    }}
+                  />
+                  <Polyline
+                    positions={selectedDetour.polyline}
+                    pathOptions={{
+                      color: '#F59E0B',
+                      weight: 5,
+                      dashArray: selectedDetour.isFallbackStraight ? '3, 7' : '10, 8',
+                      opacity: 1,
+                      lineCap: 'round',
+                      lineJoin: 'round',
+                    }}
+                  />
+                </>
+              )}
+
               {filteredTrips.map((t) => {
                 if (!t.position?.lat || !t.position?.lng) return null
 
@@ -507,6 +652,18 @@ export default function AdminLiveMonitorPage() {
                     <span className="text-[11px] text-text-secondary block">
                       Driver: {t.drivers?.profiles?.full_name || 'Driver'} {t.drivers?.phone ? `(${t.drivers.phone})` : ''}
                     </span>
+                    {(t.isOffRoute || t.isDiversion) && (() => {
+                      const ev = offRouteEventByTrip[t.id]
+                      const liveDetourM = isSelected && selectedDetour?.distanceMeters ? Math.round(selectedDetour.distanceMeters) : null
+                      const distM = ev?.detour_distance_m ?? liveDetourM
+                      return (
+                        <span className="text-[10px] font-mono text-[#7A4D00] dark:text-amber-300 block mt-0.5">
+                          {ev?.max_distance_m ? `Max ${ev.max_distance_m}m off route` : 'Off route active'}
+                          {distM != null ? ` • Detour ${(distM / 1000).toFixed(2)} km` : ''}
+                          {ev?.osrm_failures > 0 ? ` • ${ev.osrm_failures} OSRM fail` : ''}
+                        </span>
+                      )
+                    })()}
                   </div>
 
                   {/* Telemetry info & Action */}

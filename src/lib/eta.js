@@ -295,6 +295,7 @@ export function calculateBusEta({
   }
 
   const nextStop = directed[nextIdx] || directed[directed.length - 1]
+  const nextStopKmAlong = stopDistances[nextIdx] ?? 0
   const progressPercent =
     trackerState?.progressPercent != null
       ? trackerState.progressPercent
@@ -322,10 +323,14 @@ export function calculateBusEta({
         isApproxEta: isOffRoute,
         nextStop,
         nextStopIndex: nextIdx,
+        nextStopKmAlong,
+        savedAfterNextStopKm: 0,
+        stopsAfterNextCount: 0,
         remainingKm: 0,
         remainingStopsCount: 0,
         etaMinutes: null,
         speedKmh,
+        hasSpeed: Boolean(speedInfo.etaSpeedKmh),
         displaySpeedKmh: speedInfo.displaySpeedKmh,
         isRealSpeed: speedInfo.isRealSpeed,
         isStationary: speedInfo.isStationary,
@@ -334,6 +339,8 @@ export function calculateBusEta({
     }
 
     const targetKmAlong = stopDistances[targetIdx]
+    const savedAfterNextStopKm = Math.max(0, targetKmAlong - nextStopKmAlong)
+    const stopsAfterNextCount = Math.max(0, targetIdx - nextIdx)
     const isTargetPassed = passedSet.has(targetStopId) || (busKmAlong > targetKmAlong + 0.03)
 
     // Never compute a backwards/negative ETA to a PASSED stop
@@ -345,10 +352,14 @@ export function calculateBusEta({
         isApproxEta: false,
         nextStop,
         nextStopIndex: nextIdx,
+        nextStopKmAlong,
+        savedAfterNextStopKm: 0,
+        stopsAfterNextCount: 0,
         remainingKm: 0,
         remainingStopsCount: 0,
         etaMinutes: null,
         speedKmh,
+        hasSpeed: Boolean(speedInfo.etaSpeedKmh),
         displaySpeedKmh: speedInfo.displaySpeedKmh,
         isRealSpeed: speedInfo.isRealSpeed,
         isStationary: speedInfo.isStationary,
@@ -366,10 +377,14 @@ export function calculateBusEta({
         isApproxEta: true,
         nextStop,
         nextStopIndex: nextIdx,
+        nextStopKmAlong,
+        savedAfterNextStopKm,
+        stopsAfterNextCount,
         remainingKm: offInfo.remainingKm,
         remainingStopsCount: Math.max(0, targetIdx - nextIdx),
         etaMinutes: offInfo.etaMinutes,
         speedKmh,
+        hasSpeed: Boolean(speedInfo.etaSpeedKmh),
         displaySpeedKmh: speedInfo.displaySpeedKmh,
         isRealSpeed: speedInfo.isRealSpeed,
         isStationary: speedInfo.isStationary,
@@ -389,10 +404,14 @@ export function calculateBusEta({
       isApproxEta: false,
       nextStop,
       nextStopIndex: nextIdx,
+      nextStopKmAlong,
+      savedAfterNextStopKm,
+      stopsAfterNextCount,
       remainingKm: Math.round(remainingKm * 10) / 10,
       remainingStopsCount,
       etaMinutes,
       speedKmh,
+      hasSpeed: Boolean(speedInfo.etaSpeedKmh),
       displaySpeedKmh: speedInfo.displaySpeedKmh,
       isRealSpeed: speedInfo.isRealSpeed,
       isStationary: speedInfo.isStationary,
@@ -410,10 +429,14 @@ export function calculateBusEta({
       isApproxEta: true,
       nextStop,
       nextStopIndex: nextIdx,
+      nextStopKmAlong,
+      savedAfterNextStopKm: 0,
+      stopsAfterNextCount: 0,
       remainingKm: offInfo.remainingKm,
       remainingStopsCount: Math.max(0, directed.length - 1 - nextIdx),
       etaMinutes: offInfo.etaMinutes,
       speedKmh,
+      hasSpeed: Boolean(speedInfo.etaSpeedKmh),
       displaySpeedKmh: speedInfo.displaySpeedKmh,
       isRealSpeed: speedInfo.isRealSpeed,
       isStationary: speedInfo.isStationary,
@@ -432,10 +455,14 @@ export function calculateBusEta({
     isApproxEta: false,
     nextStop,
     nextStopIndex: nextIdx,
+    nextStopKmAlong,
+    savedAfterNextStopKm: 0,
+    stopsAfterNextCount: 0,
     remainingKm: Math.round(distToNext * 10) / 10,
     remainingStopsCount: Math.max(0, directed.length - 1 - nextIdx),
     etaMinutes: etaToNext,
     speedKmh,
+    hasSpeed: Boolean(speedInfo.etaSpeedKmh),
     displaySpeedKmh: speedInfo.displaySpeedKmh,
     isRealSpeed: speedInfo.isRealSpeed,
     isStationary: speedInfo.isStationary,
@@ -520,38 +547,67 @@ export function resolveBoardingStop({
   const candidates = upcomingStops.length > 0 ? upcomingStops : directed
 
   let nearestRouteStop = null
+  let nearestReachableStop = null
   let minNearestDist = Infinity
+  let minReachableDist = Infinity
+
   if (hasUserPos) {
     for (const rs of candidates) {
       const s = rs.stop || rs
       const d = haversine(uLat, uLng, Number(s.lat), Number(s.lng))
+      const walkInfo = computeWalkTime({ lat: uLat, lng: uLng }, s, { approximateMultiplier: 1.3 })
+      const eta = calculateBusEta({
+        busPosition,
+        routeStops: directed,
+        direction: 0,
+        targetStopId: s.id,
+        speedHistory,
+        positionHistory,
+        routeGeometry,
+        status,
+        trackerState,
+      })
+
       if (d < minNearestDist) {
         minNearestDist = d
-        const walkInfo = computeWalkTime({ lat: uLat, lng: uLng }, s, { approximateMultiplier: 1.3 })
-        const eta = calculateBusEta({
-          busPosition,
-          routeStops: directed,
-          direction: 0,
-          targetStopId: s.id,
-          speedHistory,
-          positionHistory,
-          routeGeometry,
-          status,
-          trackerState,
-        })
         nearestRouteStop = {
           stop: s,
+          straightDistKm: d,
           walkMinutes: walkInfo?.walkMinutes ?? null,
           distanceMeters: walkInfo?.distanceMeters ?? null,
           busEtaMinutes: eta?.etaMinutes ?? null,
         }
       }
+
+      if (
+        walkInfo &&
+        eta &&
+        !eta.hasPassed &&
+        Number.isFinite(eta.etaMinutes) &&
+        walkInfo.walkMinutes <= eta.etaMinutes &&
+        d < minReachableDist
+      ) {
+        minReachableDist = d
+        nearestReachableStop = {
+          stop: s,
+          straightDistKm: d,
+          walkMinutes: walkInfo.walkMinutes,
+          distanceMeters: walkInfo.distanceMeters,
+          busEtaMinutes: eta.etaMinutes,
+        }
+      }
     }
   }
 
+  // Strictly prefer nearest stop ahead within reach (walk <= ETA), else nearest stop ahead
   if (!boardingStop && hasUserPos) {
-    boardingStop = nearestRouteStop?.stop || null
+    boardingStop = nearestReachableStop?.stop || nearestRouteStop?.stop || null
   }
+
+  const noStopAheadNearUser =
+    !isFromJourney &&
+    hasUserPos &&
+    (candidates.length === 0 || minNearestDist > 2.0)
 
   if (!boardingStop) {
     boardingStop = nextStopEta?.nextStop?.stop || nextStopEta?.nextStop || directed[0]?.stop || directed[0]
@@ -617,5 +673,6 @@ export function resolveBoardingStop({
     boardingStopEta,
     aheadCatchableStop,
     nearestRouteStop,
+    noStopAheadNearUser,
   }
 }

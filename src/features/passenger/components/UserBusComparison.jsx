@@ -38,6 +38,8 @@ export default function UserBusComparison({
     boardingStopEta,
     aheadCatchableStop,
     nearestRouteStop,
+    noStopAheadNearUser,
+    updatedSecondsAgo,
     walkInfo,
     distToStopStr,
     nextBusMinutes,
@@ -90,6 +92,13 @@ export default function UserBusComparison({
         defaultValue: `Next bus in ~${nextBusMinutes} min`,
       })
     }
+  } else if (noStopAheadNearUser) {
+    verdictType = 'warning'
+    verdictText = t('live.no_stop_near_you', 'No stop ahead of this bus is near you')
+    subVerdictText = t('live.next_bus_in', {
+      mins: nextBusMinutes,
+      defaultValue: `Next bus in ~${nextBusMinutes} min`,
+    })
   } else if (isFarStop) {
     verdictType = 'warning'
     verdictText = t('live.stop_far_title', 'This stop is far from you')
@@ -193,10 +202,22 @@ export default function UserBusComparison({
               {subVerdictText}
             </span>
           )}
-          {stopLabel && (
-            <span className="text-[11px] block mt-0.5 truncate" style={{ color: 'rgba(255, 255, 255, 0.88)' }}>
-              {t('live.your_stop', 'Your stop')}: {stopLabel}
-            </span>
+          {(stopLabel || updatedSecondsAgo != null) && (
+            <div className="flex items-center justify-between gap-2 mt-0.5 text-[11px]" style={{ color: 'rgba(255, 255, 255, 0.88)' }}>
+              {stopLabel && (
+                <span className="truncate">
+                  {t('live.your_stop', 'Your stop')}: {stopLabel}
+                </span>
+              )}
+              {updatedSecondsAgo != null && (
+                <span className="shrink-0 font-semibold" style={{ color: 'rgba(255, 255, 255, 0.85)' }}>
+                  {t('live.updated_seconds_ago', {
+                    secs: updatedSecondsAgo,
+                    defaultValue: `Updated ${updatedSecondsAgo}s ago`,
+                  })}
+                </span>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -248,7 +269,7 @@ export default function UserBusComparison({
           </span>
           {!isBreakdown && !hasPassed && !reachedTerminus && isApproxEta && busEtaMin != null && (
             <span className="text-[9px] font-semibold uppercase tracking-wide block leading-none mt-0.5" style={{ color: 'rgba(255, 255, 255, 0.78)' }}>
-              {t('live.approx_short', 'approx')}
+              {t('live.approx_title', 'Approx.')}
             </span>
           )}
         </div>
