@@ -1,25 +1,25 @@
 {
   "latest": {
-    "versionName": "1.0.10",
-    "versionCode": 11,
+    "versionName": "1.0.11",
+    "versionCode": 12,
     "releasedAt": "2026-12-10",
     "apkUrl": "/downloads/nammooru-bus.apk",
     "apkSize": "7.3 MB",
     "downloadPage": "/#app",
     "whatsNewPage": "/whats-new",
-    "sha256": "a968ac65f79270d33ea4f5446fe53b7b287ffaadc62acf4dc97e8a5f691d46d4"
+    "sha256": "c76c9b4c97a0607cb2768443f9c05f53e4599517efdc40bd914b8e1137d3441c"
   },
   "minSupportedVersionCode": 1,
   "releaseNotes": {
     "en": [
-      "Live road-following detour routing for off-route buses",
-      "Smoothed off-route ETAs and 2km nearby boarding stop guard",
-      "Admin live detour view and trip report telemetry"
+      "Personalized Home hero greeting with user name and guest sign-in shortcut",
+      "Flat animated city road banner with driving Route 12 bus shared with LandingRoadScene",
+      "Inline profile name editing reflected immediately on Home"
     ],
     "kn": [
-      "ಮಾರ್ಗದಿಂದ ಹೊರಗಿರುವ ಬಸ್‌ಗಳಿಗೆ ರಸ್ತೆ-ಅನುಸರಿಸುವ ಲೈವ್ ಬದಲಿ ದಾರಿ",
-      "ಸ್ಥಿರಗೊಳಿಸಿದ ಆಫ್-ರೂಟ್ ETA ಮತ್ತು 2 ಕಿ.ಮೀ ಹತ್ತಿರದ ಬೋರ್ಡಿಂಗ್ ನಿಲ್ದಾಣದ ಆಯ್ಕೆ",
-      "ಅಡ್ಮಿನ್ ಲೈವ್ ಬದಲಿ ದಾರಿ ವೀಕ್ಷಣೆ ಮತ್ತು ಟ್ರಿಪ್ ವರದಿ ವಿವರಗಳು"
+      "ಬಳಕೆದಾರರ ಹೆಸರಿನೊಂದಿಗೆ ಹೋಮ್ ಬ್ಯಾನರ್ ಶುಭಾಶಯ ಮತ್ತು ಅತಿಥಿಗಳಿಗೆ ಸೈನ್ ಇನ್ ಲಿಂಕ್",
+      "ಲ್ಯಾಂಡಿಂಗ್ ಪೇಜ್ ಜೊತೆ ಹಂಚಿಕೊಂಡಿರುವ ನೇರ ರಸ್ತೆ ಮತ್ತು ಚಲಿಸುವ ರೂಟ್ 12 ಬಸ್ ಅನಿಮೇಷನ್",
+      "ಪ್ರೊಫೈಲ್‌ನಲ್ಲಿ ಹೆಸರು ಬದಲಾಯಿಸಿದ ತಕ್ಷಣ ಹೋಮ್ ಪರದೆಯಲ್ಲಿ ನವೀಕರಣ"
     ]
   }
 }

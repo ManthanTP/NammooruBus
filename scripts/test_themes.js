@@ -84,6 +84,7 @@ async function run() {
 
           try {
             await page.addInitScript(({ th, key }) => {
+              sessionStorage.setItem('nb_splash_shown', 'true')
               window.localStorage.setItem('nb-theme', th)
               document.documentElement.setAttribute('data-theme', th)
               if (key === 'driver' || key === 'profile') {

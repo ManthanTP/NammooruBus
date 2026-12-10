@@ -188,6 +188,9 @@ export const useAuthStore = create((set, get) => ({
   },
 
   refreshProfile: async () => {
+    if (isTestEnv && typeof window !== 'undefined' && window.__mockAuth) {
+      return get().profile
+    }
     const user = get().user
     if (!user) return null
     const { data: profile } = await supabase
@@ -199,6 +202,35 @@ export const useAuthStore = create((set, get) => ({
       set({ profile })
     }
     return profile
+  },
+
+  updateFullName: async (fullName) => {
+    const clean = String(fullName || '').trim()
+    if (!clean) return { ok: false, error: 'Name is required' }
+    const user = get().user
+    const prevProfile = get().profile
+    set((state) => ({
+      profile: state.profile
+        ? { ...state.profile, full_name: clean }
+        : user
+          ? { id: user.id, role: 'passenger', full_name: clean }
+          : null,
+      user: state.user
+        ? { ...state.user, user_metadata: { ...(state.user.user_metadata || {}), full_name: clean } }
+        : null,
+    }))
+    if (!user?.id || (isTestEnv && typeof window !== 'undefined' && window.__mockAuth)) {
+      return { ok: true, full_name: clean }
+    }
+    try {
+      const { error } = await supabase.from('profiles').update({ full_name: clean }).eq('id', user.id)
+      if (error) throw error
+      supabase.auth.updateUser({ data: { full_name: clean } }).catch(() => {})
+      return { ok: true, full_name: clean }
+    } catch (err) {
+      set({ profile: prevProfile })
+      return { ok: false, error: err.message }
+    }
   },
 
   checkBusAvailability: async (busRegNo, excludeDriverId = null) => {

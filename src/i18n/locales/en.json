@@ -142,7 +142,9 @@
   "settings": {
     "preferences": "Preferences & Appearance",
     "theme": "Theme",
-    "latest_version": "You are on the latest version"
+    "latest_version": "You are on the latest version",
+    "edit_name": "Edit name",
+    "name_updated": "Name updated"
   },
   "nav": {
     "explore": "Explore",
@@ -170,6 +172,7 @@
     "your_location": "Your location",
     "same_stop_error": "Pick two different stops",
     "find_buses": "Find buses",
+    "signin_to_save": "Sign in to save your trips",
     "results_count": "{{count}} options found",
     "fastest": "Fastest",
     "fewer_changes": "Fewer changes",

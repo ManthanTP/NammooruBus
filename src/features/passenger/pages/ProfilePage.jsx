@@ -16,6 +16,9 @@ import {
   FileText,
   ChevronDown,
   ChevronUp,
+  Pencil,
+  Check,
+  X,
 } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { useAuthStore } from '@/store/authStore'
@@ -35,12 +38,15 @@ export default function ProfilePage() {
   const navigate = useNavigate()
   const location = useLocation()
   const isDriverRoute = location.pathname.startsWith('/driver')
-  const { user, profile, signOut } = useAuthStore()
+  const { user, profile, signOut, updateFullName } = useAuthStore()
   const isDriver = isDriverRoute || profile?.role === 'driver'
   const { theme, setTheme } = useThemeStore()
   useToastStore()
 
   const [driverBus, setDriverBus] = useState(null)
+  const [editingName, setEditingName] = useState(false)
+  const [draftName, setDraftName] = useState('')
+  const [savingName, setSavingName] = useState(false)
   const [vibrationEnabled, setVibrationEnabled] = useState(() => appStorage.getItem('nb-vibration') !== 'false')
   const [updateChecking, setUpdateChecking] = useState(false)
   const [updateInfo, setUpdateInfo] = useState(null)
@@ -144,6 +150,20 @@ export default function ProfilePage() {
     }
   }
 
+  const handleSaveName = async (e) => {
+    e.preventDefault()
+    if (!draftName.trim() || savingName) return
+    setSavingName(true)
+    const res = await updateFullName(draftName.trim())
+    setSavingName(false)
+    if (res?.ok) {
+      setEditingName(false)
+      toast.success(t('settings.name_updated', 'Name updated'))
+    } else {
+      toast.error(res?.error || 'Could not update name')
+    }
+  }
+
   return (
     <div className="space-y-4 pb-8">
       {/* 1. Gradient Profile Header */}
@@ -175,9 +195,59 @@ export default function ProfilePage() {
             {profile?.full_name ? profile.full_name[0].toUpperCase() : (profile?.role === 'driver' ? 'D' : 'U')}
           </div>
           <div className="min-w-0 flex-1">
-            <h2 className="font-heading font-extrabold text-lg truncate" style={{ color: 'var(--on-brand)' }}>
-              {profile?.full_name || (isDriverRoute || profile?.role === 'driver' ? 'NWKRTC Driver' : 'Nammooru Passenger')}
-            </h2>
+            {editingName ? (
+              <form onSubmit={handleSaveName} className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={draftName}
+                  onChange={(e) => setDraftName(e.target.value)}
+                  maxLength={60}
+                  aria-label={t('settings.edit_name', 'Edit name')}
+                  placeholder={t('auth.name_placeholder', 'Your name')}
+                  className="min-w-0 flex-1 rounded-lg px-2.5 py-1 text-sm font-bold focus:outline-none"
+                  style={{ backgroundColor: '#FFFFFF', color: '#050F45' }}
+                  autoFocus
+                />
+                <button
+                  type="submit"
+                  disabled={savingName || !draftName.trim()}
+                  aria-label={t('common.save', 'Save')}
+                  className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
+                  style={{ backgroundColor: '#FFB400', color: '#00136E' }}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingName(false)}
+                  aria-label={t('common.cancel', 'Cancel')}
+                  className="w-7 h-7 rounded-full bg-white/20 flex items-center justify-center shrink-0 cursor-pointer"
+                  style={{ color: 'var(--on-brand)' }}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            ) : (
+              <div className="flex items-center gap-2">
+                <h2 className="font-heading font-extrabold text-lg truncate" style={{ color: 'var(--on-brand)' }}>
+                  {profile?.full_name || user?.user_metadata?.full_name || (isDriverRoute || profile?.role === 'driver' ? 'NWKRTC Driver' : 'Nammooru Passenger')}
+                </h2>
+                {user && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftName(profile?.full_name || user?.user_metadata?.full_name || '')
+                      setEditingName(true)
+                    }}
+                    aria-label={t('settings.edit_name', 'Edit name')}
+                    className="w-6 h-6 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center shrink-0 transition cursor-pointer"
+                    style={{ color: 'var(--on-brand)' }}
+                  >
+                    <Pencil className="w-3 h-3" style={{ color: 'var(--on-brand)' }} />
+                  </button>
+                )}
+              </div>
+            )}
             <p className="text-xs truncate mt-0.5" style={{ color: 'rgba(255, 255, 255, 0.85)' }}>
               {user?.email || 'Guest'}
             </p>

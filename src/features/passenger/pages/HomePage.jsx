@@ -8,7 +8,7 @@ import { useLocationStore } from '@/store/locationStore'
 import { useMapStore } from '@/store/mapStore'
 import { useSavedStore } from '@/store/savedStore'
 import { useAuthStore } from '@/store/authStore'
-import { localName } from '@/lib/formatters'
+import { localName, formatHeroGreeting } from '@/lib/formatters'
 import { haversine } from '@/lib/geo'
 import RouteBadge from '@/components/ui/RouteBadge'
 import AlertBanner from '@/features/passenger/components/AlertBanner'
@@ -24,7 +24,7 @@ export default function HomePage() {
   const { getActiveCount, isReconnecting } = useLiveStore()
   const { position: userPos } = useLocationStore()
   const { clearMap } = useMapStore()
-  const { user } = useAuthStore()
+  const { user, profile, refreshProfile } = useAuthStore()
   const { savedTrips, initSaved } = useSavedStore()
 
   const liveCount = getActiveCount()
@@ -38,10 +38,13 @@ export default function HomePage() {
     clearMap()
   }, [clearMap])
 
-  // Sync saved count
+  // Sync saved count & latest profile name cleanly
   useEffect(() => {
     initSaved(user)
-  }, [user, initSaved])
+    if (user?.id) {
+      refreshProfile()
+    }
+  }, [user, initSaved, refreshProfile])
 
   const savedCount = savedTrips.length
 
@@ -100,9 +103,17 @@ export default function HomePage() {
 
       {/* 1. Hero Block */}
       <HeroBlock
-        greeting={isKn ? 'ನಮಸ್ಕಾರ 👋' : 'Namaskara 👋'}
+        greeting={formatHeroGreeting({ user, profile, lang: i18n.language })}
         title="Nammooru Bus"
         subtitle={isKn ? 'ನಮ್ಮ ಊರು. ನಮ್ಮ ಬಸ್. • ಹುಬ್ಬಳ್ಳಿ-ಧಾರವಾಡ' : 'Our town. Our bus. • Hubballi-Dharwad'}
+        guestCta={
+          !user
+            ? {
+                label: t('passenger.signin_to_save', 'Sign in to save your trips'),
+                to: '/login',
+              }
+            : null
+        }
       />
 
       {/* 2. Search Card — Stacked normally below Hero with 16px gap, zero negative margin */}

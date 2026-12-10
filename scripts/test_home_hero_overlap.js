@@ -131,7 +131,66 @@ async function run() {
       await p.goto(`${baseUrl}/explore`, { waitUntil: 'networkidle' })
       const heroTitle = p.locator('h1:has-text("Nammooru Bus"), h1:has-text("ನಮ್ಮೂರು ಬಸ್")').first()
       assert(await heroTitle.isVisible(), `Width ${w}px hero title is visible`)
+      const hasOverflow = await p.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)
+      assert(!hasOverflow, `Width ${w}px has zero horizontal overflow`)
       await ctx.close()
+    }
+
+    // 2b. Verify Greeting rules (Guest vs Signed-in "Manthan T Patel", EN & KN) + no road/text overlap
+    console.log('\n--- Testing Greeting & Guest CTA (EN & KN) ---')
+    for (const lang of ['en', 'kn']) {
+      // Guest check
+      const gCtx = await browser.newContext({ viewport: { width: 360, height: 780 } })
+      const gPage = await gCtx.newPage()
+      await gPage.addInitScript((l) => {
+        sessionStorage.setItem('nb_splash_shown', 'true')
+        localStorage.setItem('nb_lang', l)
+        localStorage.setItem('i18nextLng', l)
+      }, lang)
+      await gPage.goto(`${baseUrl}/explore`, { waitUntil: 'networkidle' })
+      await gPage.waitForTimeout(250)
+
+      const guestGreeting = await gPage.locator('[data-testid="hero-greeting"]').innerText()
+      const expectedGuest = lang === 'kn' ? 'ನಮಸ್ಕಾರ' : 'Namaskara'
+      assert(
+        guestGreeting.includes(expectedGuest) && !guestGreeting.includes(','),
+        `[${lang}] Guest greeting "${guestGreeting}" shows "${expectedGuest}" without name/comma`
+      )
+      const guestCta = gPage.locator('[data-testid="hero-guest-signin"]')
+      assert(await guestCta.isVisible(), `[${lang}] Guest sign-in CTA is visible`)
+      const roadStrip = gPage.locator('[data-testid="hero-road-strip"]')
+      assert(await roadStrip.isVisible(), `[${lang}] Hero RoadStrip is visible`)
+      const greetBox = await gPage.locator('[data-testid="hero-greeting"]').boundingBox()
+      const roadBox = await roadStrip.boundingBox()
+      assert(greetBox && roadBox && greetBox.y + greetBox.height <= roadBox.y, `[${lang}] Greeting never overlaps road strip`)
+      await gCtx.close()
+
+      // Signed-in check ("Manthan T Patel")
+      const uCtx = await browser.newContext({ viewport: { width: 360, height: 780 } })
+      const uPage = await uCtx.newPage()
+      await uPage.addInitScript((l) => {
+        sessionStorage.setItem('nb_splash_shown', 'true')
+        localStorage.setItem('nb_lang', l)
+        localStorage.setItem('i18nextLng', l)
+        window.__mockAuth = {
+          user: { id: 'manthan-1', email: 'manthan@nammoorubus.in' },
+          profile: { id: 'manthan-1', role: 'passenger', lang: l, full_name: 'Manthan T Patel' },
+        }
+      }, lang)
+      await uPage.goto(`${baseUrl}/explore`, { waitUntil: 'networkidle' })
+      await uPage.waitForTimeout(250)
+
+      const userGreeting = await uPage.locator('[data-testid="hero-greeting"]').innerText()
+      const expectedUser = lang === 'kn' ? 'ನಮಸ್ಕಾರ, Manthan' : 'Namaskara, Manthan'
+      assert(
+        userGreeting.includes(expectedUser),
+        `[${lang}] Signed-in greeting "${userGreeting}" contains "${expectedUser}"`
+      )
+      assert(
+        (await uPage.locator('[data-testid="hero-guest-signin"]').count()) === 0,
+        `[${lang}] Signed-in view hides guest sign-in CTA`
+      )
+      await uCtx.close()
     }
 
     // 3. Capture screenshots for Light, Dark, Blue themes at 360x780

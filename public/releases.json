@@ -1,5 +1,31 @@
 [
   {
+    "versionName": "1.0.11",
+    "versionCode": 12,
+    "releasedAt": "2026-12-10",
+    "apkUrl": "/downloads/nammooru-bus.apk",
+    "apkSize": "7.3 MB",
+    "downloadPage": "/#app",
+    "whatsNewPage": "/whats-new",
+    "title": {
+      "en": "Release v1.0.11 - Stabilize",
+      "kn": "ಆವೃತ್ತಿ v1.0.11 - ಸ್ಥಿರ ಆವೃತ್ತಿ"
+    },
+    "notes": {
+      "en": [
+        "Personalized Home hero greeting with user name and guest sign-in shortcut",
+        "Flat animated city road banner with driving Route 12 bus shared with LandingRoadScene",
+        "Inline profile name editing reflected immediately on Home"
+      ],
+      "kn": [
+        "ಬಳಕೆದಾರರ ಹೆಸರಿನೊಂದಿಗೆ ಹೋಮ್ ಬ್ಯಾನರ್ ಶುಭಾಶಯ ಮತ್ತು ಅತಿಥಿಗಳಿಗೆ ಸೈನ್ ಇನ್ ಲಿಂಕ್",
+        "ಲ್ಯಾಂಡಿಂಗ್ ಪೇಜ್ ಜೊತೆ ಹಂಚಿಕೊಂಡಿರುವ ನೇರ ರಸ್ತೆ ಮತ್ತು ಚಲಿಸುವ ರೂಟ್ 12 ಬಸ್ ಅನಿಮೇಷನ್",
+        "ಪ್ರೊಫೈಲ್‌ನಲ್ಲಿ ಹೆಸರು ಬದಲಾಯಿಸಿದ ತಕ್ಷಣ ಹೋಮ್ ಪರದೆಯಲ್ಲಿ ನವೀಕರಣ"
+      ]
+    },
+    "sha256": "c76c9b4c97a0607cb2768443f9c05f53e4599517efdc40bd914b8e1137d3441c"
+  },
+  {
     "versionName": "1.0.10",
     "versionCode": 11,
     "releasedAt": "2026-12-10",
